@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 10,
+  "ledgerVersion": 11,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -15,8 +15,8 @@
       "$comment": "families[].pathPrefixes and their audiences are a snapshot of this file. It is not published, so the check fails once the snapshot is older than maxAgeDays.",
       "repository": "OilpriceAPI/oilpriceapi-api",
       "path": "config/openapi_route_policy.yml",
-      "sourceCommit": "3c8636eda6830916fa757ab73ab5c9caae20167a",
-      "sourceCommitDate": "2026-10-27T00:51:33Z",
+      "sourceCommit": "a65f472c8ee5bbc3c0445ce31ec26d9fb4080182",
+      "sourceCommitDate": "2026-11-29T20:07:33Z",
       "maxAgeDays": 30
     }
   },
@@ -146,7 +146,7 @@
     {
       "id": "storage",
       "title": "Oil storage (Cushing, SPR)",
-      "status": "exposed",
+      "status": "partial",
       "owner": "mcp-server",
       "tools": [
         "opa_get_storage"
@@ -210,7 +210,7 @@
     {
       "id": "fuel-surcharge",
       "title": "LTL and parcel carrier fuel surcharges",
-      "status": "exposed",
+      "status": "partial",
       "owner": "mcp-server",
       "tools": [
         "opa_get_fuel_surcharge",
@@ -472,6 +472,13 @@
           "audience": "product_preview"
         }
       ]
+    },
+    {
+      "id": "constraints",
+      "title": "Energy Supply Constraints monitors and U.S./PADD indices",
+      "status": "not_exposed",
+      "owner": "mcp-server",
+      "reason": "Published in OpenAPI on 2026-11-29 (oilpriceapi-api#11691): GET /v1/constraints/monitors (all plans), GET /v1/constraints/us and GET /v1/constraints/padd/{padd} (Starter+ beta). Deferred pending dedicated read-only MCP tool design and live contract verification."
     }
   ],
   "mcpOnlyTools": [
@@ -586,14 +593,6 @@
       "owner": "mcp-server"
     },
     {
-      "operation": "GET /v1/commodities/categories",
-      "family": "commodities",
-      "status": "not_exposed",
-      "disposition": "deferred",
-      "owner": "mcp-server",
-      "reason": "opa_list_commodities already groups the catalogue; negligible measured demand."
-    },
-    {
       "operation": "GET /v1/commodities/{code}",
       "family": "commodities",
       "status": "not_exposed",
@@ -608,6 +607,38 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Next candidate after the three selections; would let an agent ask what this account can access for one code."
+    },
+    {
+      "operation": "GET /v1/commodities/categories",
+      "family": "commodities",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "opa_list_commodities already groups the catalogue; negligible measured demand."
+    },
+    {
+      "operation": "GET /v1/constraints/monitors",
+      "family": "constraints",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published catalog of public-agency Energy Supply Constraint monitors (oilpriceapi-api#11691); candidate for a dedicated read-only MCP tool once live contract fixtures are added."
+    },
+    {
+      "operation": "GET /v1/constraints/padd/{padd}",
+      "family": "constraints",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published PADD 1-5 beta constraint index (oilpriceapi-api#11691); candidate for a dedicated read-only MCP tool alongside /v1/constraints/us."
+    },
+    {
+      "operation": "GET /v1/constraints/us",
+      "family": "constraints",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published U.S. national beta constraint index (oilpriceapi-api#11691); candidate for a dedicated read-only MCP tool alongside /v1/constraints/padd/{padd}."
     },
     {
       "operation": "GET /v1/context/market/news",
@@ -727,6 +758,15 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/ei/oil_inventories/by_product",
+      "family": "energy-intelligence",
+      "status": "exposed",
+      "tools": [
+        "opa_get_oil_inventories"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/ei/well-permits",
       "family": "well-lifecycle",
       "status": "exposed",
@@ -754,6 +794,24 @@
     },
     {
       "operation": "GET /v1/fuel-surcharge",
+      "family": "fuel-surcharge",
+      "status": "exposed",
+      "tools": [
+        "opa_get_fuel_surcharge"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/fuel-surcharge/{carrier}/history",
+      "family": "fuel-surcharge",
+      "status": "exposed",
+      "tools": [
+        "opa_get_fuel_surcharge"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/fuel-surcharge/{carrier}/latest",
       "family": "fuel-surcharge",
       "status": "exposed",
       "tools": [
@@ -798,22 +856,12 @@
       "owner": "mcp-server"
     },
     {
-      "operation": "GET /v1/fuel-surcharge/{carrier}/history",
+      "operation": "GET /v1/fuel-surcharge/rail/preview",
       "family": "fuel-surcharge",
-      "status": "exposed",
-      "tools": [
-        "opa_get_fuel_surcharge"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/fuel-surcharge/{carrier}/latest",
-      "family": "fuel-surcharge",
-      "status": "exposed",
-      "tools": [
-        "opa_get_fuel_surcharge"
-      ],
-      "owner": "mcp-server"
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published Union Pacific rail carload fuel surcharge preview (oilpriceapi-api#11544); revisit once rail surcharge demand and live contract coverage are established."
     },
     {
       "operation": "GET /v1/futures/brent",
@@ -956,6 +1004,15 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/futures/wti/curve",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures_curve"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/futures/wti/historical",
       "family": "futures",
       "status": "exposed",
@@ -1091,6 +1148,14 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/market_brief",
+      "family": "market-brief",
+      "status": "not_exposed",
+      "disposition": "alias",
+      "owner": "mcp-server",
+      "reason": "Underscore alias of GET /v1/market-brief."
+    },
+    {
       "operation": "GET /v1/market-brief",
       "family": "market-brief",
       "status": "exposed",
@@ -1098,14 +1163,6 @@
         "opa_get_market_brief"
       ],
       "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/market_brief",
-      "family": "market-brief",
-      "status": "not_exposed",
-      "disposition": "alias",
-      "owner": "mcp-server",
-      "reason": "Underscore alias of GET /v1/market-brief."
     },
     {
       "operation": "GET /v1/meta/limits",
@@ -1413,20 +1470,28 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/storage/history/{code}",
+      "family": "storage",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published storage historical series endpoint; opa_get_storage currently covers current snapshots (all/cushing/spr/regional). Revisit when historical storage tool demand is measured."
+    },
+    {
+      "operation": "GET /v1/storage/spr",
+      "family": "storage",
+      "status": "exposed",
+      "tools": [
+        "opa_get_storage"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/subscriptions",
       "family": "subscription-lifecycle",
       "status": "exposed",
       "tools": [
         "opa_list_subscriptions"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/subscriptions/events",
-      "family": "subscription-lifecycle",
-      "status": "exposed",
-      "tools": [
-        "opa_get_subscription_events"
       ],
       "owner": "mcp-server"
     },
@@ -1437,6 +1502,15 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "opa_list_subscriptions already returns each watch; single-watch read adds little for an agent."
+    },
+    {
+      "operation": "GET /v1/subscriptions/events",
+      "family": "subscription-lifecycle",
+      "status": "exposed",
+      "tools": [
+        "opa_get_subscription_events"
+      ],
+      "owner": "mcp-server"
     },
     {
       "operation": "GET /v1/webhooks",
@@ -1560,20 +1634,20 @@
       "owner": "mcp-server"
     },
     {
-      "operation": "PATCH /v1/subscriptions/{id}",
-      "family": "subscription-lifecycle",
-      "status": "not_exposed",
-      "disposition": "deferred",
-      "owner": "mcp-server",
-      "reason": "Write action; needs an explicit write-scope decision before exposure."
-    },
-    {
       "operation": "PATCH /v1/api-keys/{id}",
       "family": "api-keys",
       "status": "not_exposed",
       "disposition": "unsupported",
       "owner": "mcp-server",
       "reason": "Renames a credential (display name only; key value and permissions unchanged); key management is never routed through an LLM tool call."
+    },
+    {
+      "operation": "PATCH /v1/subscriptions/{id}",
+      "family": "subscription-lifecycle",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Write action; needs an explicit write-scope decision before exposure."
     },
     {
       "operation": "POST /v1/alerts",
@@ -1718,6 +1792,11 @@
       "ledgerVersion": 10,
       "date": "2026-11-14",
       "summary": "GET /v1/diesel-prices/monthly-average, newly published by the live OpenAPI, recorded as deferred in retail-energy, matching GET /v1/diesel-prices. No tool change."
+    },
+    {
+      "ledgerVersion": 11,
+      "date": "2026-11-29",
+      "summary": "Reconcile 8 newly published OpenAPI operations and refresh routePolicy snapshot to oilpriceapi-api@a65f472c8 (2026-11-29). Already exposed by existing tools: GET /v1/futures/wti/curve (opa_get_futures_curve), GET /v1/storage/spr (opa_get_storage), and GET /v1/ei/oil_inventories/by_product (opa_get_oil_inventories). Recorded as deferred: GET /v1/constraints/monitors, GET /v1/constraints/us, GET /v1/constraints/padd/{padd} (new constraints family), GET /v1/fuel-surcharge/rail/preview, and GET /v1/storage/history/{code}."
     }
   ]
 }
