@@ -10,7 +10,19 @@
 
 Backed by [OilPriceAPI](https://oilpriceapi.com), a normalized REST API for energy dashboards, fleet and logistics tools, maritime workflows, and market research.
 
-**Canonical sources:** [Public product facts](https://api.oilpriceapi.com/product-facts.json) · [Official MCP Registry record](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OilpriceAPI%2Fmcp-server/versions/latest)
+**Canonical sources:** [Public product facts](https://api.oilpriceapi.com/product-facts.json) · [Hosted MCP Registry (`hosted-energy`)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OilpriceAPI%2Fhosted-energy/versions/latest) · [Stdio MCP Registry (`mcp-server`)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OilpriceAPI%2Fmcp-server/versions/latest) · [MCP Guide](https://www.oilpriceapi.com/mcp)
+
+## Hosted Remote MCP (Zero Install)
+
+Connect any Streamable HTTP MCP client (Claude, ChatGPT, Cursor, LangChain, PydanticAI, or custom agents) directly with no local package install:
+
+```text
+https://mcp.oilpriceapi.com/mcp
+```
+
+- **Keyless demo:** Read supported latest energy benchmarks (`energy_get_price`, `energy_compare`, `energy_market_overview`) without an API key or signup.
+- **Connected account (OAuth 2.1 + PKCE):** Unlock historical series (`energy_history`), forward curves (`energy_futures_curve`), bunker ports (`energy_marine_fuels`), drilling counts (`energy_drilling`), and catalog-wide lookups (`energy_search_catalog`, `energy_get_latest`).
+- **Need local stdio tools (energy intelligence, spreads, analytics, fuel surcharges, alerts, watches)?** Use `npx oilpriceapi-mcp` below.
 
 ## Features
 

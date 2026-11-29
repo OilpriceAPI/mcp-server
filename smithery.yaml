@@ -1,0 +1,52 @@
+# Smithery configuration for OilPriceAPI MCP Server
+# Hosted Streamable HTTP endpoint (no install): https://mcp.oilpriceapi.com/mcp
+# Documentation: https://www.oilpriceapi.com/mcp
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties:
+      oilpriceApiKey:
+        type: string
+        title: OilPriceAPI Key (Optional)
+        description: >-
+          Optional OilPriceAPI key from https://www.oilpriceapi.com/auth/signup.
+          Omit to run in keyless demo mode for supported latest benchmarks and
+          reviewed product facts.
+      mcpScope:
+        type: string
+        title: Tool Scope
+        enum:
+          - read
+          - write
+        default: read
+        description: Read-only default; set to write only to enable alert/watch mutations.
+      mcpProfile:
+        type: string
+        title: Tool Profile
+        enum:
+          - all
+          - core
+          - market
+          - automation
+        default: all
+        description: Tool group profile to expose.
+  commandFunction: |-
+    (config) => ({
+      command: "npx",
+      args: [
+        "-y",
+        "oilpriceapi-mcp",
+        "--scope",
+        config.mcpScope || "read",
+        "--profile",
+        config.mcpProfile || "all"
+      ],
+      env: config.oilpriceApiKey
+        ? { OILPRICEAPI_KEY: config.oilpriceApiKey }
+        : {}
+    })
+  exampleConfig:
+    mcpScope: read
+    mcpProfile: all
