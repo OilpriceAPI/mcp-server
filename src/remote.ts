@@ -55,6 +55,7 @@ export interface RemoteOptions {
 export function createRemoteServer(options: RemoteOptions) {
   const publicUrl = new URL(options.publicUrl);
   const cache = new DemoCache();
+  const demoCatalogCache = new DemoCache();
   const oauthApp = options.oauth ? createOAuthApp(options.oauth) : undefined;
   const authLimit = new VelocityLimit(60);
   const authGlobalLimit =
@@ -108,7 +109,7 @@ export function createRemoteServer(options: RemoteOptions) {
         return res.end(options.challenge);
       }
       const handoff =
-        /^\/handoff\/(crude_refined|natural_gas|futures|marine|drilling)$/.exec(
+        /^\/handoff\/(crude_refined|natural_gas|futures|marine|drilling|catalog)$/.exec(
           req.url ?? "",
         );
       if (req.method === "GET" && handoff) {
@@ -259,6 +260,17 @@ export function createRemoteServer(options: RemoteOptions) {
                 ? "internal_test"
                 : "unclassified",
           });
+          const handoffCategory =
+            call.params.name === "energy_futures_curve"
+              ? "futures"
+              : call.params.name === "energy_marine_fuels"
+                ? "marine"
+                : call.params.name === "energy_drilling"
+                  ? "drilling"
+                  : call.params.name === "energy_get_latest" ||
+                      call.params.name === "energy_search_catalog"
+                    ? "catalog"
+                    : "crude_refined";
           res.setHeader(
             "WWW-Authenticate",
             `Bearer error="invalid_token", error_description="Connect an OilPriceAPI account for this dataset", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="energy:read"`,
@@ -267,6 +279,11 @@ export function createRemoteServer(options: RemoteOptions) {
             error: "invalid_token",
             error_description:
               "Connect an OilPriceAPI account for this dataset",
+            pricing_url:
+              "https://www.oilpriceapi.com/pricing?utm_source=mcp&utm_medium=hosted_401",
+            signup_url:
+              "https://www.oilpriceapi.com/auth/signup?utm_source=mcp&utm_medium=hosted_401",
+            handoff_url: `${publicUrl.origin}/handoff/${handoffCategory}`,
           });
         }
         const transport = new StreamableHTTPServerTransport({
@@ -277,6 +294,7 @@ export function createRemoteServer(options: RemoteOptions) {
           key,
           fetchImpl: options.fetchImpl,
           demoCache: cache,
+          demoCatalogCache,
           signal: abort.signal,
           resourceUrl: publicUrl.origin + "/mcp",
           writeEvent: (event) =>

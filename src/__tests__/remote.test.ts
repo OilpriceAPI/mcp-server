@@ -36,22 +36,42 @@ async function service(
     rateLimit,
     oauthRateLimit,
     challenge: "verbatim-value\n",
-    fetchImpl: async () =>
+    fetchImpl: async (url) =>
       new Response(
-        JSON.stringify({
-          status: "success",
-          data: {
-            prices: [
-              {
-                code: "WTI_USD",
-                name: "WTI Futures",
-                price: 90,
-                currency: "USD",
-                updated_at: "2026-10-01",
+        JSON.stringify(
+          String(url).includes("/commodities")
+            ? {
+                status: "success",
+                data: {
+                  commodities: {
+                    crude: [
+                      {
+                        code: "WTI_USD",
+                        name: "WTI Futures",
+                        category: "crude",
+                        currency: "USD",
+                        unit: "barrel",
+                        update_frequency: "daily",
+                      },
+                    ],
+                  },
+                },
+              }
+            : {
+                status: "success",
+                data: {
+                  prices: [
+                    {
+                      code: "WTI_USD",
+                      name: "WTI Futures",
+                      price: 90,
+                      currency: "USD",
+                      updated_at: "2026-10-01",
+                    },
+                  ],
+                },
               },
-            ],
-          },
-        }),
+        ),
       ),
   });
   await new Promise<void>((resolve) =>
@@ -85,11 +105,20 @@ describe("Streamable HTTP service", () => {
               params: { name, arguments: args },
             }),
           });
-        for (const [name, args] of [
-          ["energy_history", { benchmark: "BRENT_CRUDE_USD", days: 7 }],
-          ["energy_futures_curve", { instrument: "brent" }],
-          ["energy_marine_fuels", { ports: ["SGSIN"], grade: "VLSFO" }],
-          ["energy_drilling", { geography: "US" }],
+        for (const [name, args, expectedCategory] of [
+          [
+            "energy_history",
+            { benchmark: "BRENT_CRUDE_USD", days: 7 },
+            "crude_refined",
+          ],
+          ["energy_futures_curve", { instrument: "brent" }, "futures"],
+          [
+            "energy_marine_fuels",
+            { ports: ["SGSIN"], grade: "VLSFO" },
+            "marine",
+          ],
+          ["energy_drilling", { geography: "US" }, "drilling"],
+          ["energy_get_latest", { code: "NATURAL_GAS_WAHA" }, "catalog"],
         ] as const) {
           const challenged = await call(name, args);
           expect(challenged.status).toBe(401);
@@ -98,7 +127,23 @@ describe("Streamable HTTP service", () => {
           expect(header).toContain('resource_metadata="https://127.0.0.1:');
           expect(header).toContain("/.well-known/oauth-protected-resource/mcp");
           expect(header).toContain('scope="energy:read"');
+          const body = await challenged.json();
+          expect(body).toMatchObject({
+            error: "invalid_token",
+            pricing_url:
+              "https://www.oilpriceapi.com/pricing?utm_source=mcp&utm_medium=hosted_401",
+            signup_url:
+              "https://www.oilpriceapi.com/auth/signup?utm_source=mcp&utm_medium=hosted_401",
+          });
+          expect(body.handoff_url).toMatch(
+            new RegExp(`^https://127\\.0\\.0\\.1:\\d+/handoff/${expectedCategory}$`),
+          );
         }
+        const catalogSearch = await call("energy_search_catalog", {
+          query: "wti",
+        });
+        expect(catalogSearch.status).toBe(200);
+        expect(catalogSearch.headers.get("www-authenticate")).toBeNull();
         const demo = await call("energy_get_price", {
           benchmark: "WTI_USD",
         });
@@ -118,6 +163,7 @@ describe("Streamable HTTP service", () => {
       "energy_futures_curve",
       "energy_marine_fuels",
       "energy_drilling",
+      "energy_get_latest",
     ]);
   });
   it("keeps the in-band entitlement result when OAuth is not configured", async () =>

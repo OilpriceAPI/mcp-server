@@ -103,7 +103,6 @@ export const ACCOUNT_TOOLS: ReadonlySet<string> = new Set<EnergyTool>([
   "energy_futures_curve",
   "energy_marine_fuels",
   "energy_drilling",
-  "energy_search_catalog",
   "energy_get_latest",
 ]);
 const descriptions: Record<EnergyTool, string> = {
@@ -120,7 +119,7 @@ const descriptions: Record<EnergyTool, string> = {
   energy_marine_fuels:
     "Read authenticated bunker quotes for 1–2 supported ports and one exact grade: VLSFO, MGO_05S or HFO_380. Preserve port, grade and per-quote freshness. No substitution when a quote is unavailable. Account entitlement is enforced by OilPriceAPI.",
   energy_search_catalog:
-    "Search the full OilPriceAPI commodity catalog (crude grades, regional natural gas hubs such as Waha, refined products, power, coal, metals, freight and more) by name or code. Returns at most 10 matching codes with name, category, unit and update frequency. Use it to find the code, then call energy_get_latest. Requires a connected OilPriceAPI account.",
+    "Search the OilPriceAPI commodity catalog (crude grades, regional natural gas hubs such as Waha, refined products, power, coal, metals, freight and more) by name or code. Returns at most 10 matching codes with name, category, unit and update frequency. Available without signup to discover commodity codes; reading latest prices outside the demo benchmarks via energy_get_latest requires a connected OilPriceAPI account.",
   energy_get_latest:
     "Read the latest price for one exact commodity code from the catalog (find codes with energy_search_catalog). Preserve dataset name, currency, unit and all source/freshness fields; latest is not necessarily spot or settlement. Requires a connected account; access follows the account's plan.",
   energy_drilling:
@@ -215,6 +214,7 @@ export interface EnergyPluginOptions {
   fetchImpl?: typeof fetch;
   writeEvent?: (event: PluginEvent) => void;
   demoCache?: DemoCache;
+  demoCatalogCache?: DemoCache;
   signal?: AbortSignal;
   resourceUrl?: string;
 }
@@ -420,6 +420,41 @@ export async function executeEnergyTool(
           "Unavailable is not zero. Do not estimate or substitute.",
         provider: "OilPriceAPI",
       };
+    } else if (tool === "energy_search_catalog") {
+      let catalog: CatalogRow[];
+      if (options.key) {
+        catalog = await catalogCache.get(options.key, async () => {
+          const data = record(await api("/v1/commodities"));
+          const rows = extractCatalogRows(record(data.data).commodities);
+          if (!rows) throw new PluginFailure("unavailable");
+          return rows;
+        });
+      } else {
+        const entry = await (options.demoCatalogCache ?? new DemoCache()).get(
+          async () => {
+            const data = record(
+              await api(withDemoClient("/v1/demo/commodities")),
+            );
+            const rows = extractCatalogRows(record(data.data).commodities);
+            if (!rows) throw new PluginFailure("unavailable");
+            return rows;
+          },
+        );
+        catalog = entry.data as CatalogRow[];
+      }
+      const matches = searchCatalog(catalog, input.query, input.limit);
+      count = matches.length;
+      body = {
+        dataset: "commodity_catalog",
+        access: options.key ? "authenticated" : "demo",
+        query: input.query,
+        matches,
+        catalog_size: catalog.length,
+        next_step: options.key
+          ? "Call energy_get_latest with one returned code. Do not guess codes that were not returned."
+          : "Use energy_get_price without signup for the six demo benchmarks (BRENT_CRUDE_USD, WTI_USD, NATURAL_GAS_USD, DIESEL_USD, GASOLINE_USD, HEATING_OIL_USD), or connect an OilPriceAPI account to read any returned code via energy_get_latest.",
+      };
+      if (!count) outcome = "unavailable";
     } else {
       if (!options.key) throw new PluginFailure("entitlement");
       if (tool === "energy_history") {
@@ -532,23 +567,6 @@ export async function executeEnergyTool(
           (row: any) => row.availability === "available",
         ).length;
         body = { dataset: "marine_fuels", quotes };
-      } else if (tool === "energy_search_catalog") {
-        const catalog = await catalogCache.get(options.key, async () => {
-          const data = record(await api("/v1/commodities"));
-          const rows = record(data.data).commodities;
-          if (!Array.isArray(rows)) throw new PluginFailure("unavailable");
-          return rows;
-        });
-        const matches = searchCatalog(catalog, input.query, input.limit);
-        count = matches.length;
-        body = {
-          dataset: "commodity_catalog",
-          query: input.query,
-          matches,
-          catalog_size: catalog.length,
-          next_step:
-            "Call energy_get_latest with one returned code. Do not guess codes that were not returned.",
-        };
       } else if (tool === "energy_get_latest") {
         const data = await api(`/v1/prices/latest?by_code=${input.code}`);
         const row = record(data.data);
@@ -710,6 +728,19 @@ export function createEnergyServer(options: EnergyPluginOptions = {}) {
 }
 
 type CatalogRow = Record<string, unknown>;
+function extractCatalogRows(value: unknown): CatalogRow[] | null {
+  if (Array.isArray(value)) return value as CatalogRow[];
+  if (!value || typeof value !== "object") return null;
+  const rows: CatalogRow[] = [];
+  let foundArray = false;
+  for (const group of Object.values(value)) {
+    if (Array.isArray(group)) {
+      foundArray = true;
+      rows.push(...(group as CatalogRow[]));
+    }
+  }
+  return foundArray ? rows : null;
+}
 // The catalog response is large (~800 KB, ~1,000 codes), so it is cached per
 // credential for ten minutes. Keyed by a hash, never by the key itself.
 class CatalogCache {
