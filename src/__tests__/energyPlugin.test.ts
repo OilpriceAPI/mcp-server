@@ -717,21 +717,70 @@ describe("catalog lookup", () => {
       price: null,
     });
   });
-  it.each(["energy_search_catalog", "energy_get_latest"] as const)(
-    "gates anonymous %s without calling upstream",
-    async (tool) => {
-      const fetchImpl = vi.fn();
-      const data = body(
-        await executeEnergyTool(
-          tool,
-          tool === "energy_search_catalog"
-            ? { query: "waha" }
-            : { code: "NATURAL_GAS_WAHA" },
-          { fetchImpl },
-        ),
-      );
-      expect(data.outcome).toBe("entitlement");
-      expect(fetchImpl).not.toHaveBeenCalled();
-    },
-  );
+  it("searches the demo catalog anonymously without requiring an API key (#206)", async () => {
+    const groupedCatalog = {
+      status: "success",
+      data: {
+        commodities: {
+          gas: [
+            {
+              code: "NATURAL_GAS_WAHA",
+              name: "WAHA Natural Gas Hub",
+              category: "gas",
+              unit: "mmbtu",
+              currency: "USD",
+              update_frequency: "weekday",
+            },
+          ],
+          crude: [
+            {
+              code: "WTI_USD",
+              name: "WTI Crude Oil",
+              category: "crude",
+              unit: "barrel",
+              currency: "USD",
+              update_frequency: "daily",
+            },
+          ],
+        },
+      },
+    };
+    const fetchImpl = vi.fn().mockResolvedValue(response(groupedCatalog));
+    const data = body(
+      await executeEnergyTool(
+        "energy_search_catalog",
+        { query: "waha" },
+        { fetchImpl },
+      ),
+    );
+    expect(data.access).toBe("demo");
+    expect(data.catalog_size).toBe(2);
+    expect(data.matches).toEqual([
+      {
+        code: "NATURAL_GAS_WAHA",
+        name: "WAHA Natural Gas Hub",
+        category: "gas",
+        unit: "mmbtu",
+        currency: "USD",
+        update_frequency: "weekday",
+        has_data: null,
+      },
+    ]);
+    const url = new URL(String(fetchImpl.mock.calls[0][0]));
+    expect(url.pathname).toBe("/v1/demo/commodities");
+    expect(url.searchParams.get("client")).toBe("mcp");
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  });
+  it("gates anonymous energy_get_latest without calling upstream", async () => {
+    const fetchImpl = vi.fn();
+    const data = body(
+      await executeEnergyTool(
+        "energy_get_latest",
+        { code: "NATURAL_GAS_WAHA" },
+        { fetchImpl },
+      ),
+    );
+    expect(data.outcome).toBe("entitlement");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
