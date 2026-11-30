@@ -21,7 +21,7 @@ https://mcp.oilpriceapi.com/mcp
   - `energy_get_price` — latest benchmark price (Brent, WTI, Henry Hub, Diesel, Gasoline, Heating Oil)
   - `energy_market_overview` — grouped snapshot of up to 6 supported benchmarks
   - `energy_compare` — compare 2–5 benchmarks with separate timestamps, units, and currencies
-  - `energy_search_catalog` — search the full commodity catalog (for example `waha`, `ttf`, `jkm`, `vlsfo`) to discover exact codes
+  - `energy_search_catalog` — search the commodity catalog (for example `waha`, `ttf`, `jkm`, `vlsfo`) to discover exact codes
 - **Connected account (OAuth 2.1 + PKCE):**
   - `energy_get_latest` — latest price for any exact catalog code returned by `energy_search_catalog`
   - `energy_history` — daily history up to 30 days
@@ -33,7 +33,7 @@ Discovery manifest: `https://www.oilpriceapi.com/.well-known/mcp.json`
 
 ## 2. Full Local Stdio MCP (`oilpriceapi-mcp`)
 
-For the full 50+ `opa_*` tool catalog (analytics, spreads, well permits, storage, fuel surcharges, market briefs, and persistent price watches), run:
+For the broader `opa_*` tool catalog (analytics, spreads, well permits, storage, fuel surcharges, market briefs, and persistent price watches), run:
 
 ```bash
 npx -y oilpriceapi-mcp

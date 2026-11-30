@@ -20,7 +20,7 @@ Connect any Streamable HTTP MCP client (Claude, ChatGPT, Cursor, LangChain, Pyda
 https://mcp.oilpriceapi.com/mcp
 ```
 
-- **Keyless demo:** Read supported latest energy benchmarks (`energy_get_price`, `energy_compare`, `energy_market_overview`) and search the full commodity catalog (`energy_search_catalog`) without an API key or signup.
+- **Keyless demo:** Read supported latest energy benchmarks (`energy_get_price`, `energy_compare`, `energy_market_overview`) and search the commodity catalog (`energy_search_catalog`) without an API key or signup.
 - **Connected account (OAuth 2.1 + PKCE):** Unlock historical series (`energy_history`), forward curves (`energy_futures_curve`), bunker ports (`energy_marine_fuels`), drilling counts (`energy_drilling`), and catalog-wide lookups (`energy_get_latest`).
 - **Agent Skill (`SKILL.md`):** Installable for Claude Code, Codex, and Cursor at [`skills/oilpriceapi/SKILL.md`](skills/oilpriceapi/SKILL.md).
 - **Need local stdio tools (energy intelligence, spreads, analytics, fuel surcharges, alerts, watches)?** Use `npx oilpriceapi-mcp` below.
