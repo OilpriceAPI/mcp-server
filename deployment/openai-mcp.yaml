@@ -20,7 +20,7 @@ services:
     value: production
     scope: RUN_TIME
   - key: MCP_ALLOWED_ORIGINS
-    value: https://claude.ai,https://claude.com
+    value: https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com,https://smithery.ai,https://inspector.modelcontextprotocol.io,https://www.oilpriceapi.com
     scope: RUN_TIME
   - key: OILPRICEAPI_MCP_OAUTH_DATABASE_URL
     scope: RUN_TIME

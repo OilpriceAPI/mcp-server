@@ -2,8 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/anthropics/mcpb/main/dist/mcpb-manifest.schema.json",
   "manifest_version": "0.2",
   "name": "oilpriceapi",
-  "display_name": "OilPriceAPI \u2014 Oil, Gas & Commodity Prices",
-  "version": "3.7.0",
+  "display_name": "OilPriceAPI — Oil, Gas & Commodity Prices",
+  "version": "3.7.1",
   "description": "Source-timestamped energy data and reviewed OilPriceAPI product facts for MCP clients.",
   "long_description": "OilPriceAPI tools and resources for latest available energy values, history, futures, refining spreads, carrier fuel surcharges, selected energy-intelligence datasets, alerts, market briefs, and a versioned public product contract. Keyless demo mode supports a limited commodity set. Dataset access and limits vary by plan and account entitlement.",
   "author": {
@@ -35,7 +35,7 @@
     "api_key": {
       "type": "string",
       "title": "OilPriceAPI Key",
-      "description": "Optional \u2014 leave empty for the limited demo. Add an account key for the broader account-enabled catalog; dataset access varies by plan and entitlement.",
+      "description": "Optional — leave empty for the limited demo. Add an account key for the broader account-enabled catalog; dataset access varies by plan and entitlement.",
       "sensitive": true,
       "required": false
     }
