@@ -308,7 +308,7 @@ describe("Streamable HTTP service", () => {
           {
             event: "plugin_handoff_visit",
             dataset_category: "futures",
-            plugin_version: "0.1.2",
+            plugin_version: "0.2.0",
             population: "browser_navigation_proxy",
           },
         ]);
@@ -332,7 +332,7 @@ describe("Streamable HTTP service", () => {
     );
   });
 
-  it("initializes, lists exactly nine read tools and calls demo end to end", async () =>
+  it("initializes, lists curated tools with outputSchema, resources and prompts, and calls demo end to end", async () =>
     service(async (base) => {
       const client = new Client({ name: "test", version: "1" });
       await client.connect(
@@ -343,19 +343,41 @@ describe("Streamable HTTP service", () => {
       try {
         const tools = await client.listTools();
         expect(tools.tools.map((t) => t.name).sort()).toEqual([
+          "energy_analytics",
           "energy_compare",
           "energy_drilling",
+          "energy_fuel_surcharge",
           "energy_futures_curve",
           "energy_get_latest",
           "energy_get_price",
           "energy_history",
+          "energy_manage_alerts",
+          "energy_manage_watches",
           "energy_marine_fuels",
+          "energy_market_brief",
           "energy_market_overview",
+          "energy_product_facts",
           "energy_search_catalog",
+          "energy_supply_intelligence",
         ]);
-        expect(tools.tools.every((t) => t.annotations?.readOnlyHint)).toBe(
-          true,
-        );
+        const writeTools = new Set([
+          "energy_manage_alerts",
+          "energy_manage_watches",
+        ]);
+        expect(
+          tools.tools
+            .filter((t) => !writeTools.has(t.name))
+            .every((t) => t.annotations?.readOnlyHint),
+        ).toBe(true);
+        expect(
+          tools.tools
+            .filter((t) => writeTools.has(t.name))
+            .every(
+              (t) =>
+                t.annotations?.readOnlyHint === false &&
+                t.annotations?.destructiveHint === true,
+            ),
+        ).toBe(true);
         // Claude's directory requires annotations.title on every tool.
         for (const tool of tools.tools) {
           expect(tool.annotations?.title).toMatch(/^[A-Z][A-Za-z ]+$/);
@@ -368,18 +390,29 @@ describe("Streamable HTTP service", () => {
               z.looseObject({
                 name: z.string(),
                 inputSchema: z.looseObject({}),
+                outputSchema: z.looseObject({}),
               }),
             ),
           }),
         );
         for (const tool of wireTools.tools) {
-          expect(tool.securitySchemes).toEqual([
-            { type: "noauth" },
-            { type: "oauth2", scopes: ["energy:read"] },
-          ]);
+          const expectedSchemes = writeTools.has(tool.name)
+            ? [{ type: "oauth2", scopes: ["energy:read", "energy:write"] }]
+            : [{ type: "noauth" }, { type: "oauth2", scopes: ["energy:read"] }];
+          expect(tool.securitySchemes).toEqual(expectedSchemes);
           expect(tool._meta).toEqual({ securitySchemes: tool.securitySchemes });
           expect(tool.inputSchema.additionalProperties).toBe(false);
+          expect(tool.outputSchema.type).toBe("object");
         }
+        // Hosted MCP Resources & Prompts
+        const resources = await client.listResources();
+        expect(resources.resources.map((r) => r.uri)).toContain(
+          "oilpriceapi://product-facts",
+        );
+        const prompts = await client.listPrompts();
+        expect(prompts.prompts.map((p) => p.name)).toContain(
+          "morning-energy-brief",
+        );
         const result = await client.callTool({
           name: "energy_get_price",
           arguments: { benchmark: "WTI_USD" },
@@ -607,5 +640,242 @@ describe("Streamable HTTP service", () => {
     expect(limit.allow("a", 1)).toBe(false);
     expect(limit.allow("b", 1)).toBe(false);
     expect(limit.allow("b", 11)).toBe(true);
+  });
+
+  it("serves pre-connection server card, mcp.json, and CORS preflight", async () => {
+    const probe = createProbeServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const server = createRemoteServer({
+      publicUrl: `https://127.0.0.1:${port}`,
+      allowedOrigins: ["https://grok.com", "https://www.perplexity.ai"],
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(port, "127.0.0.1", resolve),
+    );
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const preflight = await fetch(base + "/mcp", {
+        method: "OPTIONS",
+        headers: { Origin: "https://grok.com" },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(
+        "https://grok.com",
+      );
+      expect(preflight.headers.get("access-control-allow-headers")).toContain(
+        "X-API-Key",
+      );
+
+      const cardRes = await fetch(base + "/.well-known/mcp/server-card.json");
+      expect(cardRes.status).toBe(200);
+      expect(cardRes.headers.get("content-type")).toContain(
+        "application/mcp-server-card+json",
+      );
+      const card = await cardRes.json();
+      expect(card).toMatchObject({
+        name: "io.github.OilpriceAPI/hosted-energy",
+        version: "0.2.0",
+        capabilities: { tools: true, resources: true, prompts: true },
+      });
+
+      const manifestRes = await fetch(base + "/.well-known/mcp.json");
+      expect(manifestRes.status).toBe(200);
+      const manifest = await manifestRes.json();
+      expect(manifest.authentication.methods).toEqual([
+        "none",
+        "oauth2",
+        "api_key",
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("supports dual API-key auth (Token, X-API-Key, Bearer) and 403 step-up scope enforcement when OAuth is enabled", async () => {
+    const probe = createProbeServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const origin = `https://127.0.0.1:${port}`;
+    const apiFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/v1/dashboard")) {
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        if (auth.includes("valid-programmatic-key-1234")) {
+          return new Response(
+            JSON.stringify({ status: "success", data: { usage: {} } }),
+          );
+        }
+        return new Response(JSON.stringify({ error: "unauthorized" }), {
+          status: 401,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          data: {
+            code: "NATURAL_GAS_WAHA",
+            name: "Waha Natural Gas",
+            price: 2.15,
+            currency: "USD",
+            unit: "MMBtu",
+          },
+        }),
+      );
+    });
+    const oauth = new PluginOAuth(origin, apiFetch as typeof fetch);
+    const server = createRemoteServer({
+      publicUrl: origin,
+      oauth,
+      fetchImpl: apiFetch as typeof fetch,
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(port, "127.0.0.1", resolve),
+    );
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const callBody = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "energy_get_latest",
+          arguments: { code: "NATURAL_GAS_WAHA" },
+        },
+      });
+      // 1. Authorization: Token <api_key>
+      const tokenRes = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Token valid-programmatic-key-1234",
+        },
+        body: callBody,
+      });
+      expect(tokenRes.status).toBe(200);
+      expect(await tokenRes.text()).toContain("2.15");
+
+      // 2. X-API-Key: <api_key>
+      const headerKeyRes = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "X-API-Key": "valid-programmatic-key-1234",
+        },
+        body: callBody,
+      });
+      expect(headerKeyRes.status).toBe(200);
+      expect(await headerKeyRes.text()).toContain("2.15");
+
+      // 3. Programmatic Authorization: Bearer <api_key> (OpenAI Responses / Grok / Perplexity APIs)
+      const bearerKeyRes = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer valid-programmatic-key-1234",
+        },
+        body: callBody,
+      });
+      expect(bearerKeyRes.status).toBe(200);
+      expect(await bearerKeyRes.text()).toContain("2.15");
+
+      // 4. Invalid Bearer key still returns 401 + WWW-Authenticate
+      const badBearerRes = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer totally-bogus-key-value-9999",
+        },
+        body: callBody,
+      });
+      expect(badBearerRes.status).toBe(401);
+      expect(badBearerRes.headers.get("www-authenticate")).toContain(
+        "oauth-protected-resource/mcp",
+      );
+
+      // 5. Read-only OAuth token calling a write action gets 403 insufficient_scope
+      const reg = await oauth.clientsStore.registerClient({
+        redirect_uris: ["https://grok.com/connectors/oauth/callback"],
+        token_endpoint_auth_method: "none",
+      });
+      const verifier = "z".repeat(43);
+      const challenge = createHash("sha256")
+        .update(verifier)
+        .digest("base64url");
+      const flowRes = await fetch(
+        base +
+          "/authorize?" +
+          new URLSearchParams({
+            client_id: reg.client_id,
+            response_type: "code",
+            redirect_uri: reg.redirect_uris[0],
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+            resource: origin + "/mcp",
+            scope: "energy:read",
+          }),
+      );
+      const cookie = flowRes.headers.get("set-cookie")!.split(";")[0];
+      const flow = /name="flow" value="([^"]+)"/.exec(await flowRes.text())![1];
+      const linked = await fetch(base + "/link", {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Origin: origin,
+          Cookie: cookie,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          flow,
+          key: "valid-programmatic-key-1234",
+        }),
+      });
+      const code = new URL(linked.headers.get("location")!).searchParams.get(
+        "code",
+      )!;
+      const tokens = await oauth.exchangeAuthorizationCode(
+        reg,
+        code,
+        verifier,
+        reg.redirect_uris[0],
+        new URL(origin + "/mcp"),
+      );
+      const stepUp = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: "Bearer " + tokens.access_token,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "energy_manage_alerts",
+            arguments: {
+              action: "create",
+              name: "WTI > 80",
+              commodity_code: "WTI_USD",
+              condition_operator: "greater_than",
+              condition_value: 80,
+            },
+          },
+        }),
+      });
+      expect(stepUp.status).toBe(403);
+      expect(stepUp.headers.get("www-authenticate")).toContain(
+        'error="insufficient_scope"',
+      );
+      expect(stepUp.headers.get("www-authenticate")).toContain("energy:write");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

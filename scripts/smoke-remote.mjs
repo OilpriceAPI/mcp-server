@@ -8,9 +8,15 @@ const health = await fetch(new URL("/health", url), {
   signal: AbortSignal.timeout(10000),
 });
 if (!health.ok) throw new Error("Health failed: " + health.status);
+const serverCard = await fetch(
+  new URL("/.well-known/mcp/server-card.json", url),
+  { signal: AbortSignal.timeout(10000) },
+);
+if (!serverCard.ok)
+  throw new Error("Server card failed: " + serverCard.status);
 const client = new Client({
   name: "oilpriceapi-internal-review",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 const credential = process.env.OILPRICEAPI_MCP_ACCESS_TOKEN;
 await client.connect(
@@ -25,11 +31,11 @@ await client.connect(
 );
 try {
   const tools = await client.listTools();
+  const writeTools = new Set(["energy_manage_alerts", "energy_manage_watches"]);
   if (
-    tools.tools.length !== 9 ||
-    tools.tools.some(
-      (t) => !t.annotations?.readOnlyHint || !t.name.startsWith("energy_"),
-    )
+    tools.tools.length < 9 ||
+    tools.tools.some((t) => !t.name.startsWith("energy_")) ||
+    tools.tools.some((t) => !writeTools.has(t.name) && !t.annotations?.readOnlyHint)
   )
     throw new Error("Unexpected public tool surface");
   const descriptors = await client.request(
@@ -37,10 +43,15 @@ try {
     z.object({ tools: z.array(z.looseObject({ name: z.string() })) }),
   );
   for (const tool of descriptors.tools) {
-    const schemes = [{ type: "noauth" }, { type: "oauth2", scopes: ["energy:read"] }];
-    if (JSON.stringify(tool.securitySchemes) !== JSON.stringify(schemes) ||
-        JSON.stringify(tool._meta?.securitySchemes) !== JSON.stringify(schemes))
-      throw new Error("Anonymous-first auth descriptor missing: " + tool.name);
+    const schemes = writeTools.has(tool.name)
+      ? [{ type: "oauth2", scopes: ["energy:read", "energy:write"] }]
+      : [{ type: "noauth" }, { type: "oauth2", scopes: ["energy:read"] }];
+    if (
+      JSON.stringify(tool.securitySchemes) !== JSON.stringify(schemes) ||
+      JSON.stringify(tool._meta?.securitySchemes) !== JSON.stringify(schemes) ||
+      !tool.outputSchema
+    )
+      throw new Error("Auth or outputSchema descriptor missing: " + tool.name);
   }
   const cases = [
     [

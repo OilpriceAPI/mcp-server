@@ -4,17 +4,27 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes, createHmac, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { PluginOAuth, createOAuthApp } from "./pluginOAuth.js";
+import {
+  OAUTH_ACCESS_PREFIX,
+  PluginOAuth,
+  SUPPORTED_SCOPES,
+  createOAuthApp,
+} from "./pluginOAuth.js";
 import { oauthPersistenceFromEnv } from "./oauthStore.js";
 import {
   ACCOUNT_TOOLS,
+  HOSTED_TOOL_SUMMARIES,
   createEnergyServer,
   DemoCache,
   PLUGIN_VERSION,
+  handoffCategoryForTool,
+  requiresWriteScope,
 } from "./energyPlugin.js";
+
+const KEY_PATTERN = /^[A-Za-z0-9_.-]{16,256}$/;
 
 export class VelocityLimit {
   private buckets = new Map<string, { count: number; end: number }>();
@@ -35,13 +45,191 @@ export class VelocityLimit {
     return ++bucket.count <= this.maximum;
   }
 }
-function json(res: ServerResponse, status: number, body: unknown) {
+
+/**
+ * Caches OilPriceAPI API-key validation results keyed strictly by SHA-256 hash
+ * (never storing raw credentials) so programmatic clients using Bearer API keys
+ * (OpenAI Responses API, Grok API, Perplexity Agent API, Gemini ADK, LangChain)
+ * authenticate fast without hitting /v1/dashboard on every MCP tool call.
+ */
+class ApiKeyValidationCache {
+  private entries = new Map<string, { valid: boolean; expires: number }>();
+  constructor(
+    private fetchImpl: typeof fetch = fetch,
+    private maxEntries = 5_000,
+  ) {}
+  async verify(apiKey: string): Promise<boolean> {
+    const id = createHash("sha256").update(apiKey).digest("hex");
+    const now = Date.now();
+    const hit = this.entries.get(id);
+    if (hit && hit.expires > now) return hit.valid;
+
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 8_000);
+    let valid = false;
+    try {
+      const response = await this.fetchImpl(
+        (process.env.OILPRICEAPI_BASE_URL ?? "https://api.oilpriceapi.com") +
+          "/v1/dashboard",
+        {
+          headers: {
+            Authorization: `Token ${apiKey}`,
+            Accept: "application/json",
+            "X-Api-Client": `oilpriceapi-hosted-mcp/${PLUGIN_VERSION}`,
+          },
+          signal: abort.signal,
+        },
+      );
+      if (response.ok) {
+        const payload = (await response.json().catch(() => null)) as Record<
+          string,
+          unknown
+        > | null;
+        valid =
+          payload?.status === "success" &&
+          typeof payload.data === "object" &&
+          payload.data !== null &&
+          !Array.isArray(payload.data);
+      }
+    } catch {
+      valid = false;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (this.entries.size >= this.maxEntries) {
+      for (const [k, v] of this.entries)
+        if (v.expires <= now) this.entries.delete(k);
+      const oldest = this.entries.keys().next().value;
+      if (this.entries.size >= this.maxEntries && oldest)
+        this.entries.delete(oldest);
+    }
+    // Cache valid keys for 5 min, invalid keys for 60 s to blunt brute force.
+    this.entries.set(id, {
+      valid,
+      expires: now + (valid ? 300_000 : 60_000),
+    });
+    return valid;
+  }
+}
+
+function json(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+) {
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
 }
+
+function buildServerCard(origin: string) {
+  return {
+    schemaVersion: "2025-11-25",
+    name: "io.github.OilpriceAPI/hosted-energy",
+    title: "OilPriceAPI Hosted Energy MCP Server",
+    version: PLUGIN_VERSION,
+    description:
+      "Source-timestamped oil, gas, refined-product, futures, marine-fuel, fuel-surcharge, analytics, and energy-intelligence data for MCP clients. Keyless demo available.",
+    endpoint: `${origin}/mcp`,
+    transport: {
+      type: "streamable-http",
+      url: `${origin}/mcp`,
+    },
+    capabilities: {
+      tools: true,
+      resources: true,
+      prompts: true,
+    },
+    authentication: {
+      required: false,
+      modes: [
+        {
+          type: "none",
+          description:
+            "Keyless demo access for supported energy benchmarks, catalog search, and reviewed product facts.",
+        },
+        {
+          type: "oauth2",
+          authorizationServerMetadata: `${origin}/.well-known/oauth-authorization-server`,
+          protectedResourceMetadata: `${origin}/.well-known/oauth-protected-resource/mcp`,
+          cimdSupported: true,
+          dcrSupported: true,
+          scopes: [...SUPPORTED_SCOPES],
+        },
+        {
+          type: "apiKey",
+          headers: ["Authorization: Token <OILPRICEAPI_KEY>", "Authorization: Bearer <OILPRICEAPI_KEY>", "X-API-Key: <OILPRICEAPI_KEY>"],
+          description:
+            "Direct OilPriceAPI key authentication for server-to-server agent frameworks (OpenAI Responses API, xAI Grok API, Perplexity Agent API, Gemini ADK, LangChain, Claude Code).",
+        },
+      ],
+    },
+    tools: HOSTED_TOOL_SUMMARIES.map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+    })),
+    documentation: "https://www.oilpriceapi.com/mcp",
+    productFacts: "https://api.oilpriceapi.com/product-facts.json",
+    repository: "https://github.com/OilpriceAPI/mcp-server",
+    provider: {
+      name: "OilPriceAPI",
+      url: "https://www.oilpriceapi.com/",
+      support: "https://www.oilpriceapi.com/support",
+    },
+  };
+}
+
+function buildMcpManifest(origin: string) {
+  return {
+    name: "oilpriceapi",
+    title: "OilPriceAPI MCP server",
+    version: PLUGIN_VERSION,
+    description:
+      "Source-timestamped energy prices, futures curves, marine fuels, carrier fuel surcharges, analytics, and supply intelligence for MCP clients. Keyless demo available.",
+    registryName: "io.github.OilpriceAPI/hosted-energy",
+    remotes: [
+      {
+        type: "streamable-http",
+        url: `${origin}/mcp`,
+      },
+    ],
+    packages: [
+      {
+        registryType: "npm",
+        identifier: "oilpriceapi-mcp",
+        transport: {
+          type: "stdio",
+        },
+      },
+    ],
+    authentication: {
+      required: false,
+      methods: ["none", "oauth2", "api_key"],
+      oauth: {
+        protectedResourceMetadata: `${origin}/.well-known/oauth-protected-resource/mcp`,
+        authorizationServerMetadata: `${origin}/.well-known/oauth-authorization-server`,
+        cimdSupported: true,
+        scopes: [...SUPPORTED_SCOPES],
+      },
+      apiKeyHeaders: ["Authorization: Token <key>", "Authorization: Bearer <key>", "X-API-Key: <key>"],
+      note: "Latest supported benchmarks, catalog search, and product facts work without a key. History, futures, marine fuels, fuel surcharges, analytics, supply intelligence, alerts, and watches accept OAuth 2.1 or an OilPriceAPI key from https://www.oilpriceapi.com/auth/signup.",
+    },
+    tools: HOSTED_TOOL_SUMMARIES.map((t) => ({
+      name: t.name,
+      description: t.description,
+    })),
+    documentation: "https://www.oilpriceapi.com/mcp",
+    serverCard: `${origin}/.well-known/mcp/server-card.json`,
+    repository: "https://github.com/OilpriceAPI/mcp-server",
+  };
+}
+
 export interface RemoteOptions {
   publicUrl: string;
   allowedOrigins?: string[];
@@ -49,21 +237,49 @@ export interface RemoteOptions {
   fetchImpl?: typeof fetch;
   writeEvent?: (event: unknown) => void;
   rateLimit?: VelocityLimit;
+  globalRateLimit?: VelocityLimit;
   oauthRateLimit?: VelocityLimit;
+  maxConcurrency?: number;
   oauth?: PluginOAuth;
 }
 export function createRemoteServer(options: RemoteOptions) {
   const publicUrl = new URL(options.publicUrl);
   const cache = new DemoCache();
   const demoCatalogCache = new DemoCache();
+  const apiKeyValidator = new ApiKeyValidationCache(options.fetchImpl ?? fetch);
   const oauthApp = options.oauth ? createOAuthApp(options.oauth) : undefined;
   const authLimit = new VelocityLimit(60);
   const authGlobalLimit =
     options.oauthRateLimit ?? new VelocityLimit(60, 60_000, 1);
-  const limiter = options.rateLimit ?? new VelocityLimit();
-  const globalLimiter = new VelocityLimit(300, 60_000, 1);
+  const limiter = options.rateLimit ?? new VelocityLimit(60);
+  const globalLimiter =
+    options.globalRateLimit ?? new VelocityLimit(1_200, 60_000, 1);
+  const maxConcurrency = options.maxConcurrency ?? 100;
   const hashKey = randomBytes(32);
   let active = 0;
+
+  const setCorsHeaders = (req: IncomingMessage, res: ServerResponse) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin === publicUrl.origin ||
+        (options.allowedOrigins ?? []).includes(origin))
+    ) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-API-Key, X-OPA-Telemetry-Exclude",
+      );
+      res.setHeader(
+        "Access-Control-Expose-Headers",
+        "Mcp-Session-Id, WWW-Authenticate",
+      );
+      res.setHeader("Access-Control-Max-Age", "86400");
+    }
+  };
+
   const httpServer = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       res.setHeader("X-Content-Type-Options", "nosniff");
@@ -94,6 +310,36 @@ export function createRemoteServer(options: RemoteOptions) {
         edgeReject(403, "origin");
         return json(res, 403, { error: "Origin not allowed" });
       }
+      setCorsHeaders(req, res);
+
+      if (
+        req.method === "OPTIONS" &&
+        (req.url === "/mcp" ||
+          /^(?:\/.well-known\/|\/register$|\/token$|\/revoke$)/.test(
+            req.url ?? "",
+          ))
+      ) {
+        res.writeHead(204);
+        return res.end();
+      }
+
+      if (
+        req.method === "GET" &&
+        req.url === "/.well-known/mcp/server-card.json"
+      ) {
+        return json(res, 200, buildServerCard(publicUrl.origin), {
+          "Content-Type": "application/mcp-server-card+json; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        });
+      }
+
+      if (req.method === "GET" && req.url === "/.well-known/mcp.json") {
+        return json(res, 200, buildMcpManifest(publicUrl.origin), {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        });
+      }
+
       if (
         req.method === "GET" &&
         req.url === "/.well-known/openai-apps-challenge"
@@ -109,7 +355,7 @@ export function createRemoteServer(options: RemoteOptions) {
         return res.end(options.challenge);
       }
       const handoff =
-        /^\/handoff\/(crude_refined|natural_gas|futures|marine|drilling|catalog)$/.exec(
+        /^\/handoff\/(crude_refined|natural_gas|futures|marine|drilling|catalog|surcharges|analytics|supply|alerts|brief)$/.exec(
           req.url ?? "",
         );
       if (req.method === "GET" && handoff) {
@@ -146,7 +392,7 @@ export function createRemoteServer(options: RemoteOptions) {
       if (req.url !== "/mcp") {
         if (
           oauthApp &&
-          /^(?:\/authorize|\/token|\/register|\/revoke|\/link|\/.well-known\/oauth-)/.test(
+          /^(?:\/authorize|\/token|\/register|\/revoke|\/link(?:\/callback)?|\/.well-known\/oauth-)/.test(
             req.url ?? "",
           )
         ) {
@@ -170,7 +416,7 @@ export function createRemoteServer(options: RemoteOptions) {
         return json(res, 404, { error: "Not found" });
       }
       if (req.method !== "POST") {
-        res.setHeader("Allow", "POST");
+        res.setHeader("Allow", "POST, OPTIONS");
         return json(res, 405, { error: "Use Streamable HTTP POST" });
       }
       // Forwarding headers are untrusted. The edge can add stricter per-client
@@ -181,31 +427,88 @@ export function createRemoteServer(options: RemoteOptions) {
       if (
         !globalLimiter.allow("global") ||
         !limiter.allow(peer) ||
-        active >= 20
+        active >= maxConcurrency
       ) {
         res.setHeader("Retry-After", "60");
         return json(res, 429, { error: "Request velocity limit reached" });
       }
+
+      // Dual authentication:
+      // 1. Direct OilPriceAPI key via X-API-Key or Authorization: Token <key>
+      // 2. OAuth 2.1 access token (opa_oa_*) or programmatic Bearer API key
+      const rawApiKeyHeader =
+        typeof req.headers["x-api-key"] === "string"
+          ? req.headers["x-api-key"].trim()
+          : undefined;
       const authorization = req.headers.authorization;
-      if (
-        authorization &&
-        !/^Bearer [A-Za-z0-9_.-]{16,256}$/.test(authorization)
-      )
-        return json(res, 401, { error: "Invalid bearer credential" });
-      let key = authorization?.slice(7);
-      if (key && options.oauth) {
-        try {
-          key = await options.oauth.credentialForAccessToken(key);
-        } catch {
-          res.setHeader(
-            "WWW-Authenticate",
-            `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
-          );
-          return json(res, 401, {
-            error: "Invalid or expired connection. Reconnect OilPriceAPI.",
-          });
+      let key: string | undefined;
+      let scopes: string[] | undefined;
+
+      if (rawApiKeyHeader) {
+        if (!KEY_PATTERN.test(rawApiKeyHeader)) {
+          return json(res, 401, { error: "Invalid API key credential" });
+        }
+        key = rawApiKeyHeader;
+        scopes = [...SUPPORTED_SCOPES];
+      } else if (authorization) {
+        const tokenMatch = /^Token ([A-Za-z0-9_.-]{16,256})$/.exec(
+          authorization,
+        );
+        const bearerMatch = /^Bearer ([A-Za-z0-9_.-]{16,256})$/.exec(
+          authorization,
+        );
+        if (tokenMatch) {
+          key = tokenMatch[1];
+          scopes = [...SUPPORTED_SCOPES];
+        } else if (bearerMatch) {
+          const bearer = bearerMatch[1];
+          if (!options.oauth) {
+            key = bearer;
+            scopes = [...SUPPORTED_SCOPES];
+          } else if (bearer.startsWith(OAUTH_ACCESS_PREFIX)) {
+            try {
+              const resolved = await options.oauth.resolveAccessToken(bearer);
+              key = resolved.key;
+              scopes = resolved.scopes;
+            } catch {
+              res.setHeader(
+                "WWW-Authenticate",
+                `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
+              );
+              return json(res, 401, {
+                error: "Invalid or expired connection. Reconnect OilPriceAPI.",
+              });
+            }
+          } else {
+            // Unprefixed Bearer: check legacy OAuth token store first, then
+            // validate as a direct OilPriceAPI API key for server-to-server
+            // agent frameworks (OpenAI Responses API, Grok API, Perplexity).
+            try {
+              const resolved = await options.oauth.resolveAccessToken(bearer);
+              key = resolved.key;
+              scopes = resolved.scopes;
+            } catch {
+              const validApiKey = await apiKeyValidator.verify(bearer);
+              if (validApiKey) {
+                key = bearer;
+                scopes = [...SUPPORTED_SCOPES];
+              } else {
+                res.setHeader(
+                  "WWW-Authenticate",
+                  `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
+                );
+                return json(res, 401, {
+                  error:
+                    "Invalid or expired connection. Reconnect OilPriceAPI.",
+                });
+              }
+            }
+          }
+        } else {
+          return json(res, 401, { error: "Invalid bearer credential" });
         }
       }
+
       if (
         !req.headers["content-type"]
           ?.toLowerCase()
@@ -244,7 +547,10 @@ export function createRemoteServer(options: RemoteOptions) {
         // which never starts sign-in. Claude (and other MCP clients) start
         // OAuth only on a transport-level 401 with WWW-Authenticate.
         // https://claude.com/docs/connectors/building/lazy-authentication
-        const call = body as { method?: unknown; params?: { name?: unknown } };
+        const call = body as {
+          method?: unknown;
+          params?: { name?: unknown; arguments?: Record<string, unknown> };
+        };
         if (
           !key &&
           options.oauth &&
@@ -260,20 +566,19 @@ export function createRemoteServer(options: RemoteOptions) {
                 ? "internal_test"
                 : "unclassified",
           });
-          const handoffCategory =
-            call.params.name === "energy_futures_curve"
-              ? "futures"
-              : call.params.name === "energy_marine_fuels"
-                ? "marine"
-                : call.params.name === "energy_drilling"
-                  ? "drilling"
-                  : call.params.name === "energy_get_latest" ||
-                      call.params.name === "energy_search_catalog"
-                    ? "catalog"
-                    : "crude_refined";
+          const handoffCategory = handoffCategoryForTool(
+            call.params.name,
+            call.params.arguments,
+          );
+          const neededScope = requiresWriteScope(
+            call.params.name,
+            call.params.arguments,
+          )
+            ? "energy:read energy:write"
+            : "energy:read";
           res.setHeader(
             "WWW-Authenticate",
-            `Bearer error="invalid_token", error_description="Connect an OilPriceAPI account for this dataset", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="energy:read"`,
+            `Bearer error="invalid_token", error_description="Connect an OilPriceAPI account for this dataset", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="${neededScope}"`,
           );
           return json(res, 401, {
             error: "invalid_token",
@@ -286,12 +591,38 @@ export function createRemoteServer(options: RemoteOptions) {
             handoff_url: `${publicUrl.origin}/handoff/${handoffCategory}`,
           });
         }
+
+        // Step-up authorization (RFC 6750 + MCP OAuth 2.1): authenticated
+        // read-only connections calling a write action receive 403 insufficient_scope
+        // so MCP clients prompt the user to approve energy:write.
+        if (
+          key &&
+          options.oauth &&
+          scopes &&
+          call?.method === "tools/call" &&
+          typeof call.params?.name === "string" &&
+          requiresWriteScope(call.params.name, call.params.arguments) &&
+          !scopes.includes("energy:write")
+        ) {
+          res.setHeader(
+            "WWW-Authenticate",
+            `Bearer error="insufficient_scope", error_description="Write access is required to create or delete alerts and watches", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="energy:read energy:write"`,
+          );
+          return json(res, 403, {
+            error: "insufficient_scope",
+            error_description:
+              "Write access (energy:write) is required to create or delete alerts and watches.",
+            required_scope: "energy:read energy:write",
+          });
+        }
+
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
         server = createEnergyServer({
           key,
+          scopes,
           fetchImpl: options.fetchImpl,
           demoCache: cache,
           demoCatalogCache,
@@ -343,6 +674,7 @@ export async function startRemote() {
   const oauth = new PluginOAuth(publicUrl, fetch, {
     persistence,
     capacity: persistence.store.durable ? 50_000 : 1000,
+    linkSecret: process.env.OILPRICEAPI_MCP_LINK_SECRET || undefined,
   });
   const server = createRemoteServer({
     publicUrl,

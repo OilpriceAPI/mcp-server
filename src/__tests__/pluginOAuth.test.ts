@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { PluginOAuth } from "../pluginOAuth.js";
+import {
+  OAUTH_ACCESS_PREFIX,
+  PluginOAuth,
+  isCimdClientId,
+  linkClient,
+  openBridgeToken,
+  sealBridgeToken,
+} from "../pluginOAuth.js";
 
 const origin = "https://mcp.example";
 const verifier = "a".repeat(43);
@@ -269,7 +276,7 @@ describe("plugin OAuth boundary", () => {
       provider.close();
     }
   });
-  it("requires the exact protected resource and read-only scope", async () => {
+  it("requires the exact protected resource and supported scopes", async () => {
     const { provider, client } = await setup();
     await expect(
       authorize(provider, client, {
@@ -277,7 +284,7 @@ describe("plugin OAuth boundary", () => {
       }),
     ).rejects.toThrow();
     await expect(
-      authorize(provider, client, { scopes: ["energy:write"] }),
+      authorize(provider, client, { scopes: ["energy:admin"] }),
     ).rejects.toThrow();
   });
   it("rejects cross-browser linking and consumes failed forms", async () => {
@@ -578,6 +585,187 @@ describe("double-submitted link form", () => {
       expect(html).toContain(
         '<a href="https://www.oilpriceapi.com/dashboard" target="_blank" rel="noopener noreferrer">Find your API key</a>',
       );
+    } finally {
+      provider.close();
+    }
+  });
+});
+
+describe("multi-platform OAuth, CIMD, step-up scopes, and 1-click bridge", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    "https://claude.com/api/mcp/auth_callback",
+    "https://grok.com/connectors/oauth/callback",
+    "https://x.ai/oauth/callback",
+    "https://www.perplexity.ai/connectors/callback",
+    "https://perplexity.ai/oauth/mcp",
+    "https://smithery.ai/oauth/callback",
+    "cursor://anysphere.cursor-retrieval/oauth",
+    "vscode://vscode.mcp/callback",
+    "windsurf://codeium.windsurf/oauth",
+  ])("registers multi-platform callback %s", async (redirect) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const provider = new PluginOAuth(origin, vi.fn());
+    try {
+      const client = await provider.clientsStore.registerClient({
+        redirect_uris: [redirect],
+        token_endpoint_auth_method: "none",
+      });
+      expect(client.redirect_uris).toEqual([redirect]);
+    } finally {
+      provider.close();
+    }
+  });
+
+  it("attributes platform connectors accurately in linkClient", () => {
+    expect(linkClient("https://claude.ai/api/mcp/auth_callback")).toBe(
+      "oilpriceapi-claude-connector/0.1.0",
+    );
+    expect(linkClient("https://claude.com/api/mcp/auth_callback")).toBe(
+      "oilpriceapi-claude-connector/0.1.0",
+    );
+    expect(
+      linkClient("https://chatgpt.com/connector_platform_oauth_redirect"),
+    ).toBe("oilpriceapi-openai-plugin/0.1.0");
+    expect(linkClient("https://grok.com/connectors/callback")).toBe(
+      "oilpriceapi-grok-connector/0.2.0",
+    );
+    expect(linkClient("https://www.perplexity.ai/oauth/callback")).toBe(
+      "oilpriceapi-perplexity-connector/0.2.0",
+    );
+    expect(linkClient("https://smithery.ai/oauth/callback")).toBe(
+      "oilpriceapi-smithery-connector/0.2.0",
+    );
+    expect(linkClient("cursor://anysphere.cursor-retrieval/oauth")).toBe(
+      "oilpriceapi-ide-connector/0.2.0",
+    );
+  });
+
+  it("validates CIMD URLs strictly and resolves public CIMD metadata documents", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(isCimdClientId("https://agent.example.com/oauth/client.json")).toBe(
+      true,
+    );
+    expect(isCimdClientId("http://agent.example.com/client.json")).toBe(false);
+    expect(isCimdClientId("https://127.0.0.1/client.json")).toBe(false);
+    expect(isCimdClientId("https://localhost/client.json")).toBe(false);
+    expect(isCimdClientId("https://agent.example.com/")).toBe(false);
+
+    const cimdUrl = "https://agent.example.com/oauth/client.json";
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          client_id: cimdUrl,
+          client_name: "Example Agent",
+          redirect_uris: ["https://app.agent.example.com/oauth/callback"],
+          token_endpoint_auth_method: "none",
+        }),
+        { status: 200 },
+      ),
+    );
+    const provider = new PluginOAuth(origin, fetchImpl as typeof fetch);
+    try {
+      const client = await provider.clientsStore.getClient(cimdUrl);
+      expect(client).toMatchObject({
+        client_id: cimdUrl,
+        client_name: "Example Agent",
+        redirect_uris: ["https://app.agent.example.com/oauth/callback"],
+        token_endpoint_auth_method: "none",
+      });
+      // Cached on second lookup
+      await provider.clientsStore.getClient(cimdUrl);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      provider.close();
+    }
+  });
+
+  it("issues prefixed access tokens with step-up energy:write scope", async () => {
+    const { provider, client } = await setup();
+    try {
+      const flow = await authorize(provider, client, {
+        scopes: ["energy:read", "energy:write"],
+      });
+      const redirect = new URL(
+        await provider.completeLink(flow, flow, "caller-key-value-1234"),
+      );
+      const code = redirect.searchParams.get("code")!;
+      const tokens = await provider.exchangeAuthorizationCode(
+        client,
+        code,
+        verifier,
+        client.redirect_uris[0],
+        new URL(origin + "/mcp"),
+      );
+      expect(tokens.access_token.startsWith(OAUTH_ACCESS_PREFIX)).toBe(true);
+      expect(tokens.scope).toBe("energy:read energy:write");
+      const resolved = await provider.resolveAccessToken(tokens.access_token);
+      expect(resolved.scopes).toEqual(["energy:read", "energy:write"]);
+      expect(resolved.key).toBe("caller-key-value-1234");
+    } finally {
+      provider.close();
+    }
+  });
+
+  it("seals, opens, and completes 1-click encrypted bridge tokens", async () => {
+    const secret = "test-shared-mcp-bridge-secret-32-bytes";
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ status: "success", data: { usage: {} } })),
+    );
+    const provider = new PluginOAuth(origin, fetchImpl as typeof fetch, {
+      linkSecret: secret,
+    });
+    try {
+      const client = await provider.clientsStore.registerClient({
+        redirect_uris: ["https://claude.com/api/mcp/auth_callback"],
+        token_endpoint_auth_method: "none",
+      });
+      let html = "";
+      let flow = "";
+      const res = {
+        cookie: (_n: string, v: string) => {
+          flow = v;
+        },
+        setHeader: vi.fn(),
+        type: () => res,
+        send: (s: string) => {
+          html = s;
+        },
+      };
+      await provider.authorize(
+        client,
+        {
+          resource: new URL(origin + "/mcp"),
+          codeChallenge: challenge,
+          redirectUri: client.redirect_uris[0],
+          scopes: ["energy:read"],
+          state: "bridge-state",
+        },
+        res as any,
+      );
+      expect(html).toContain("https://www.oilpriceapi.com/auth/mcp-connect?");
+
+      const token = sealBridgeToken(secret, {
+        v: 1,
+        flow,
+        key: "caller-key-value-1234",
+        exp: Date.now() + 60_000,
+      });
+      expect(token).not.toContain("caller-key-value-1234");
+      expect(openBridgeToken("wrong-secret", token)).toBeUndefined();
+      expect(openBridgeToken(secret, token)).toMatchObject({
+        v: 1,
+        flow,
+        key: "caller-key-value-1234",
+      });
+
+      const redirect = new URL(await provider.completeBridgeLink(token, flow));
+      expect(redirect.origin + redirect.pathname).toBe(
+        "https://claude.com/api/mcp/auth_callback",
+      );
+      expect(redirect.searchParams.get("state")).toBe("bridge-state");
+      expect(redirect.searchParams.has("code")).toBe(true);
     } finally {
       provider.close();
     }

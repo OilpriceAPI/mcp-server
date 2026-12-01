@@ -20,7 +20,7 @@ services:
     value: production
     scope: RUN_TIME
   - key: MCP_ALLOWED_ORIGINS
-    value: https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com,https://smithery.ai,https://inspector.modelcontextprotocol.io,https://www.oilpriceapi.com
+    value: https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com,https://grok.com,https://x.ai,https://www.perplexity.ai,https://perplexity.ai,https://smithery.ai,https://inspector.modelcontextprotocol.io,https://www.oilpriceapi.com
     scope: RUN_TIME
   - key: OILPRICEAPI_MCP_OAUTH_DATABASE_URL
     scope: RUN_TIME
@@ -29,7 +29,7 @@ services:
     scope: RUN_TIME
     value: ${mcp-oauth-db.CA_CERT}
   instance_size_slug: apps-s-1vcpu-1gb
-  instance_count: 1
+  instance_count: 2
   http_port: 8080
   health_check:
     initial_delay_seconds: 10
