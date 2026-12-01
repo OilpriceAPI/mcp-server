@@ -1,6 +1,6 @@
 # Isolated MCP app; do not apply to the API or frontend app.
-# Reviewed image source: c472e398da35dbd9a2236c7e286072f9ca2effe1
-# Rollback image: sha256:003efbb235c11502c037ab0e1034a045e4498c4403bd13f8cc2fb28c46d74137
+# Reviewed image source: 22d42c45d54db63d28d7b3389619267e1c92c67b
+# Rollback image: sha256:faaa9e4ef99e043eaa924a55954b2ee30b4eacc359a5a5002934fb0ff5312022
 # Inject OILPRICEAPI_MCP_OAUTH_ENCRYPTION_KEY as a RUN_TIME SECRET
 # from the password manager before applying. Never commit its value.
 # See deployment/README.md for the complete rollout and rollback.
@@ -11,7 +11,7 @@ services:
     registry_type: DOCR
     registry: opa-2025-registry
     repository: oilpriceapi-openai-mcp
-    digest: sha256:faaa9e4ef99e043eaa924a55954b2ee30b4eacc359a5a5002934fb0ff5312022
+    digest: sha256:3e367fdfb24382d5c5a4d9b64bd9dcf8767528542b1269d89dd5fbcaf8c98a4e
   envs:
   - key: OILPRICEAPI_MCP_PUBLIC_URL
     value: ${APP_URL}
@@ -24,12 +24,12 @@ services:
     scope: RUN_TIME
   - key: OILPRICEAPI_MCP_OAUTH_DATABASE_URL
     scope: RUN_TIME
-    value: ${mcp-oauth-db.DATABASE_URL}
+    value: ${mcp-oauth-db-v2.DATABASE_URL}
   - key: OILPRICEAPI_MCP_OAUTH_DATABASE_CA_CERT
     scope: RUN_TIME
-    value: ${mcp-oauth-db.CA_CERT}
+    value: ${mcp-oauth-db-v2.CA_CERT}
   instance_size_slug: apps-s-1vcpu-1gb
-  instance_count: 2
+  instance_count: 1
   http_port: 8080
   health_check:
     initial_delay_seconds: 10
@@ -55,9 +55,10 @@ ingress:
 features:
 - buildpack-stack=ubuntu-22
 databases:
-- name: mcp-oauth-db
+- name: mcp-oauth-db-v2
   engine: PG
+  version: "15"
   production: true
-  cluster_name: opa-2025-nyc-db
+  cluster_name: opa-2025-nyc-db-v2
   db_name: mcp_oauth
   db_user: mcp_oauth
