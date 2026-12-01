@@ -138,7 +138,7 @@ describe("OAuth state survives a restart (#155)", () => {
     const first = boot(store);
     const { client, tokens } = await connect(first);
     first.close();
-    vi.advanceTimersByTime(7 * 86400000 + 1);
+    vi.advanceTimersByTime(90 * 86400000 + 1);
     const second = boot(store);
     try {
       await expect(

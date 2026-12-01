@@ -1,5 +1,11 @@
 import express, { type Response } from "express";
-import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import {
+  randomBytes,
+  createHash,
+  createCipheriv,
+  createDecipheriv,
+  timingSafeEqual,
+} from "node:crypto";
 import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import type {
   AuthorizationParams,
@@ -27,14 +33,29 @@ import {
   type StoredRecord,
 } from "./oauthStore.js";
 
+export const OAUTH_ACCESS_PREFIX = "opa_oa_";
+export const SUPPORTED_SCOPES = ["energy:read", "energy:write"] as const;
+export type SupportedScope = (typeof SUPPORTED_SCOPES)[number];
+
 const opaque = () => randomBytes(32).toString("base64url");
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("base64url");
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const CLIENT_TTL = 30 * 86400000;
+const CLIENT_TTL = 90 * 86400000;
 const ACCESS_TTL = 3_600_000;
-const REFRESH_TTL = 7 * 86400000;
+const REFRESH_TTL = 90 * 86400000;
+const CIMD_CACHE_TTL = 600_000;
+const CIMD_MAX_ENTRIES = 500;
+const CIMD_MAX_BYTES = 16_384;
+
+const NATIVE_IDE_SCHEMES = new Set([
+  "cursor:",
+  "vscode:",
+  "vscode-insiders:",
+  "windsurf:",
+]);
+
 interface StoredParams {
   state?: string;
   scopes?: string[];
@@ -49,7 +70,183 @@ interface Grant {
 interface Token {
   key: string;
   resource: string;
+  scopes?: string[];
 }
+export interface ResolvedAccessToken {
+  key: string;
+  scopes: string[];
+  clientId: string;
+  resource: string;
+}
+
+export interface BridgeTokenPayload {
+  v: 1;
+  flow: string;
+  key: string;
+  exp: number;
+}
+
+function bridgeKey(secret: string): Buffer {
+  return createHash("sha256").update(secret, "utf8").digest();
+}
+
+/**
+ * Encrypts a short-lived one-click account-link payload using AES-256-GCM.
+ * Wire format: base64url(iv[12] || authTag[16] || ciphertext).
+ * Matches the Ruby OpenSSL::Cipher("aes-256-gcm") bridge in oilpriceapi-api.
+ */
+export function sealBridgeToken(
+  secret: string,
+  payload: BridgeTokenPayload,
+): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", bridgeKey(secret), iv);
+  const encrypted = Buffer.concat([
+    cipher.update(JSON.stringify(payload), "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]).toString("base64url");
+}
+
+export function openBridgeToken(
+  secret: string,
+  token: string,
+): BridgeTokenPayload | undefined {
+  if (!secret || !token || token.length > 4096) return undefined;
+  try {
+    const raw = Buffer.from(token, "base64url");
+    if (raw.length < 29) return undefined;
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const decipher = createDecipheriv("aes-256-gcm", bridgeKey(secret), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]).toString("utf8");
+    const parsed = JSON.parse(decrypted) as Partial<BridgeTokenPayload>;
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.flow !== "string" ||
+      typeof parsed.key !== "string" ||
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp)
+    ) {
+      return undefined;
+    }
+    return parsed as BridgeTokenPayload;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeScopes(scopes?: string[]): SupportedScope[] {
+  if (!scopes || scopes.length === 0) return ["energy:read"];
+  const unique = [...new Set(scopes)];
+  for (const scope of unique) {
+    if (!SUPPORTED_SCOPES.includes(scope as SupportedScope)) {
+      throw new InvalidScopeError(
+        `Unsupported scope '${scope}'. Supported scopes: ${SUPPORTED_SCOPES.join(", ")}.`,
+      );
+    }
+  }
+  return unique as SupportedScope[];
+}
+
+function isLoopbackRedirect(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+  );
+}
+
+function isNativeIdeRedirect(url: URL): boolean {
+  return NATIVE_IDE_SCHEMES.has(url.protocol) && Boolean(url.hostname || url.pathname);
+}
+
+function isAllowedPlatformRedirect(url: URL): boolean {
+  if (url.username || url.password || url.hash) return false;
+  if (isLoopbackRedirect(url) || isNativeIdeRedirect(url)) return true;
+  if (url.protocol !== "https:") return false;
+
+  const openai =
+    url.hostname === "chatgpt.com" &&
+    (url.pathname === "/connector_platform_oauth_redirect" ||
+      /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname));
+  // Hosted Claude apps (web, Desktop, mobile, Cowork) use fixed callbacks on
+  // claude.ai and claude.com.
+  const claude =
+    (url.hostname === "claude.ai" || url.hostname === "claude.com") &&
+    url.pathname === "/api/mcp/auth_callback" &&
+    !url.search;
+  const grok =
+    (url.hostname === "grok.com" || url.hostname === "x.ai") &&
+    url.pathname.length > 1 &&
+    !url.search;
+  const perplexity =
+    (url.hostname === "perplexity.ai" ||
+      url.hostname === "www.perplexity.ai") &&
+    url.pathname.length > 1 &&
+    !url.search;
+  const smithery =
+    (url.hostname === "smithery.ai" ||
+      url.hostname === "server.smithery.ai") &&
+    url.pathname.length > 1 &&
+    !url.search;
+
+  return openai || claude || grok || perplexity || smithery;
+}
+
+/**
+ * Checks whether a client_id is a valid Client ID Metadata Document (CIMD)
+ * HTTPS URL per MCP 2025-11-25, with strict SSRF host exclusions.
+ */
+export function isCimdClientId(id: string): boolean {
+  if (!id.startsWith("https://") || id.length > 512) return false;
+  let url: URL;
+  try {
+    url = new URL(id);
+  } catch {
+    return false;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.pathname === "/" ||
+    !url.hostname.includes(".")
+  ) {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("[") ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function redirectOriginForCsp(redirectUri: string): string {
+  const url = new URL(redirectUri);
+  if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+  return url.protocol;
+}
+
+function redirectDisplayHost(redirectUri: string): string {
+  const url = new URL(redirectUri);
+  if (url.protocol === "https:" || url.protocol === "http:") return url.host;
+  return `${url.protocol}//${url.host || url.pathname.replace(/^\/+/, "")}`;
+}
+
 const storeParams = (params: AuthorizationParams): StoredParams => ({
   state: params.state,
   scopes: params.scopes,
@@ -62,12 +259,19 @@ export interface PluginOAuthOptions {
   persistence?: OAuthPersistence;
   /** Maximum live rows per kind before new authorizations are refused. */
   capacity?: number;
+  /** Shared secret with oilpriceapi-api for 1-click signed account-link callbacks. */
+  linkSecret?: string;
 }
 export class PluginOAuth implements OAuthServerProvider {
   private store: OAuthStore;
   private sealer: Sealer;
   private capacityLimit: number;
   private cleanupTimer: ReturnType<typeof setInterval>;
+  private cimdCache = new Map<
+    string,
+    { client: OAuthClientInformationFull; expires: number }
+  >();
+  readonly linkSecret?: string;
   readonly resource: string;
   readonly origin: string;
   constructor(
@@ -80,6 +284,7 @@ export class PluginOAuth implements OAuthServerProvider {
     this.store = options.persistence?.store ?? new MemoryOAuthStore();
     this.sealer = options.persistence?.sealer ?? Sealer.ephemeral();
     this.capacityLimit = options.capacity ?? 1000;
+    this.linkSecret = options.linkSecret;
     this.cleanupTimer = setInterval(() => {
       this.store.prune(Date.now()).catch((error) =>
         console.log(
@@ -135,11 +340,107 @@ export class PluginOAuth implements OAuthServerProvider {
         "Authorization capacity reached. Retry later.",
       );
   }
+  private async fetchCimdClient(
+    id: string,
+  ): Promise<OAuthClientInformationFull | undefined> {
+    if (!isCimdClientId(id)) return undefined;
+    const now = Date.now();
+    const cached = this.cimdCache.get(id);
+    if (cached && cached.expires > now) return cached.client;
+
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 5_000);
+    try {
+      const response = await this.fetchImpl(id, {
+        headers: { Accept: "application/json" },
+        redirect: "error",
+        signal: abort.signal,
+      });
+      if (!response.ok) return undefined;
+      const raw = await response.text();
+      if (raw.length > CIMD_MAX_BYTES) return undefined;
+      const doc = JSON.parse(raw) as Record<string, unknown>;
+      if (doc.client_id !== id) return undefined;
+      if (
+        doc.token_endpoint_auth_method !== undefined &&
+        doc.token_endpoint_auth_method !== "none"
+      ) {
+        return undefined;
+      }
+      if (
+        !Array.isArray(doc.redirect_uris) ||
+        doc.redirect_uris.length === 0 ||
+        doc.redirect_uris.length > 5
+      ) {
+        return undefined;
+      }
+      const cimdHost = new URL(id).hostname.toLowerCase();
+      const redirectUris: string[] = [];
+      for (const entry of doc.redirect_uris) {
+        if (typeof entry !== "string") return undefined;
+        let parsed: URL;
+        try {
+          parsed = new URL(entry);
+        } catch {
+          return undefined;
+        }
+        if (parsed.username || parsed.password || parsed.hash) return undefined;
+        const redirectHost = parsed.hostname.toLowerCase();
+        const sameDomain =
+          parsed.protocol === "https:" &&
+          (redirectHost === cimdHost || redirectHost.endsWith(`.${cimdHost}`));
+        if (
+          !(
+            sameDomain ||
+            isLoopbackRedirect(parsed) ||
+            isNativeIdeRedirect(parsed)
+          )
+        ) {
+          return undefined;
+        }
+        redirectUris.push(parsed.href);
+      }
+      const client: OAuthClientInformationFull = {
+        client_id: id,
+        client_name:
+          typeof doc.client_name === "string"
+            ? doc.client_name.slice(0, 80)
+            : undefined,
+        redirect_uris: redirectUris,
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      };
+      if (this.cimdCache.size >= CIMD_MAX_ENTRIES) {
+        for (const [k, v] of this.cimdCache)
+          if (v.expires <= now) this.cimdCache.delete(k);
+        const oldest = this.cimdCache.keys().next().value;
+        if (this.cimdCache.size >= CIMD_MAX_ENTRIES && oldest)
+          this.cimdCache.delete(oldest);
+      }
+      this.cimdCache.set(id, { client, expires: now + CIMD_CACHE_TTL });
+      console.log(
+        JSON.stringify({
+          event: "oauth_cimd_client_loaded",
+          client_host: cimdHost,
+        }),
+      );
+      return client;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   get clientsStore() {
     return {
-      getClient: async (id: string) =>
-        (await this.load<OAuthClientInformationFull>("client", hash(id)))
-          ?.payload,
+      getClient: async (id: string) => {
+        const stored = (
+          await this.load<OAuthClientInformationFull>("client", hash(id))
+        )?.payload;
+        if (stored) return stored;
+        return this.fetchCimdClient(id);
+      },
       registerClient: async (
         input: Omit<
           OAuthClientInformationFull,
@@ -170,29 +471,9 @@ export class PluginOAuth implements OAuthServerProvider {
           } catch {
             return reject("Invalid redirect URI");
           }
-          const openai =
-            url.protocol === "https:" &&
-            url.hostname === "chatgpt.com" &&
-            (url.pathname === "/connector_platform_oauth_redirect" ||
-              /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname));
-          // Hosted Claude apps (web, Desktop, mobile, Cowork) use one fixed
-          // callback: https://claude.com/docs/connectors/building/authentication
-          const claude =
-            url.protocol === "https:" &&
-            url.hostname === "claude.ai" &&
-            url.pathname === "/api/mcp/auth_callback" &&
-            !url.search;
-          const loopback =
-            url.protocol === "http:" &&
-            ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-          if (
-            url.username ||
-            url.password ||
-            url.hash ||
-            !(openai || claude || loopback)
-          )
+          if (!isAllowedPlatformRedirect(url))
             reject(
-              "Use the OpenAI or Claude callback, or a native loopback callback",
+              "Use the OpenAI or Claude callback, a supported AI connector callback (Grok, Perplexity, Smithery), or a native IDE/loopback callback",
             );
         }
         const client: OAuthClientInformationFull = {
@@ -235,8 +516,7 @@ export class PluginOAuth implements OAuthServerProvider {
       );
     if (params.resource?.href !== this.resource)
       throw new InvalidRequestError("Resource must match this MCP endpoint");
-    if (params.scopes?.some((scope) => scope !== "energy:read"))
-      throw new InvalidScopeError("Only energy:read is supported");
+    const scopes = normalizeScopes(params.scopes);
     if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge))
       throw new InvalidRequestError("S256 PKCE is required");
     await this.capacity("form");
@@ -245,7 +525,7 @@ export class PluginOAuth implements OAuthServerProvider {
       "form",
       hash(flow),
       client.client_id,
-      { params: storeParams(params) } satisfies Grant,
+      { params: { ...storeParams(params), scopes } } satisfies Grant,
       Date.now() + 300_000,
     );
     res.cookie("opa_oauth_flow", flow, {
@@ -258,16 +538,42 @@ export class PluginOAuth implements OAuthServerProvider {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader(
       "Content-Security-Policy",
-      `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${new URL(params.redirectUri).origin}; frame-ancestors 'none'; base-uri 'none'`,
+      `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOriginForCsp(params.redirectUri)}; frame-ancestors 'none'; base-uri 'none'`,
     );
     // no-referrer turns a browser form POST's Origin into null, defeating
     // our exact-origin CSRF check. Cross-origin referrers stay suppressed.
     res.setHeader("Referrer-Policy", "same-origin");
+    const displayHost = redirectDisplayHost(params.redirectUri);
+    const hasWrite = scopes.includes("energy:write");
+    const scopeSummary = hasWrite
+      ? "Allow this connection to read supported energy datasets and manage account price alerts and watches using your existing entitlements."
+      : "Allow this connection to read supported energy datasets using your account's existing entitlements. No write access is requested.";
+    const oneClickBridgeUrl = this.linkSecret
+      ? `https://www.oilpriceapi.com/auth/mcp-connect?flow=${encodeURIComponent(flow)}&return_to=${encodeURIComponent(this.origin + "/link/callback")}&client=${encodeURIComponent(displayHost)}&scope=${encodeURIComponent(scopes.join(" "))}`
+      : undefined;
+    const oneClickSection = oneClickBridgeUrl
+      ? `<p><a class="cta" href="${escapeHtml(oneClickBridgeUrl)}">Continue with OilPriceAPI account (1-click)</a></p><p class="muted">Sign in or create a free account with Google or email — no manual key copying needed.</p><hr>`
+      : `<p><a class="cta" href="https://www.oilpriceapi.com/auth/signup?utm_source=mcp-oauth&utm_medium=authorize" target="_blank" rel="noopener noreferrer">Create a free OilPriceAPI account</a></p>`;
     res
       .type("html")
       .send(
-        `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect OilPriceAPI</title><style>body{font:16px system-ui;max-width:34rem;margin:8vh auto;padding:24px;color:#15263b}input,button{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin:8px 0}button{background:#153e63;color:white;border:0;border-radius:6px}a{color:#153e63}</style><h1>Connect OilPriceAPI</h1><p>Returning to <strong>${escapeHtml(new URL(params.redirectUri).host)}</strong> after you connect.</p><p>Allow this connection to read supported energy datasets using your account's existing entitlements. No write access is requested.</p><p>Paste your OilPriceAPI API key. It is stored encrypted on the server and is never returned to the model. Connections expire after 7 days without use and then need reconnecting.</p><form method="post" action="/link"><input type="hidden" name="flow" value="${flow}"><label for="key">OilPriceAPI API key</label><input id="key" name="key" type="password" autocomplete="off" required maxlength="256"><button type="submit">Connect read access</button></form><p><a href="https://www.oilpriceapi.com/dashboard" target="_blank" rel="noopener noreferrer">Find your API key</a> · <a href="https://www.oilpriceapi.com/privacy" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://www.oilpriceapi.com/support" target="_blank" rel="noopener noreferrer">Support</a></p></html>`,
+        `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect OilPriceAPI</title><style>body{font:16px/1.5 system-ui;max-width:34rem;margin:6vh auto;padding:24px;color:#15263b}input,button,.cta{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin:8px 0;border-radius:6px;text-align:center;text-decoration:none;display:block}button,.cta{background:#153e63;color:white;border:0;cursor:pointer}.secondary{background:#edf2f7;color:#15263b;border:1px solid #cbd5e1}.muted{color:#475569;font-size:14px}hr{border:0;border-top:1px solid #e2e8f0;margin:20px 0}a{color:#153e63}</style><h1>Connect OilPriceAPI</h1><p>Returning to <strong>${escapeHtml(displayHost)}</strong> after you connect.</p><p>${scopeSummary}</p>${oneClickSection}<p class="muted">Or paste an existing OilPriceAPI API key below. It is stored encrypted on the server and is never returned to the model. Connections stay active for up to 90 days of rolling use.</p><form method="post" action="/link"><input type="hidden" name="flow" value="${flow}"><label for="key">OilPriceAPI API key</label><input id="key" name="key" type="password" autocomplete="off" required maxlength="256"><button type="submit"${oneClickBridgeUrl ? ' class="secondary"' : ""}>${hasWrite ? "Connect read & write access" : "Connect read access"}</button></form><p><a href="https://www.oilpriceapi.com/dashboard" target="_blank" rel="noopener noreferrer">Find your API key</a> · <a href="https://www.oilpriceapi.com/privacy" target="_blank" rel="noopener noreferrer">Privacy</a> · <a href="https://www.oilpriceapi.com/support" target="_blank" rel="noopener noreferrer">Support</a></p></html>`,
       );
+  }
+  async completeBridgeLink(
+    token: string,
+    cookieFlow: string | undefined,
+  ): Promise<string> {
+    if (!this.linkSecret) {
+      throw new InvalidRequestError("One-click account bridge is not enabled.");
+    }
+    const payload = openBridgeToken(this.linkSecret, token);
+    if (!payload || payload.exp <= Date.now()) {
+      throw new InvalidGrantError(
+        "One-click connection link expired or invalid. Please reconnect.",
+      );
+    }
+    return this.completeLink(payload.flow, cookieFlow, payload.key);
   }
   async completeLink(
     flow: string,
@@ -363,13 +669,14 @@ export class PluginOAuth implements OAuthServerProvider {
   private async issue(
     client: OAuthClientInformationFull,
     key: string,
+    scopes: SupportedScope[] = ["energy:read"],
   ): Promise<OAuthTokens> {
     await this.capacity("access");
     await this.capacity("refresh");
-    const access = opaque();
+    const access = OAUTH_ACCESS_PREFIX + opaque();
     const refresh = opaque();
     const subject = this.sealer.subject(key);
-    const token: Token = { key, resource: this.resource };
+    const token: Token = { key, resource: this.resource, scopes };
     await this.put(
       "access",
       hash(access),
@@ -386,21 +693,23 @@ export class PluginOAuth implements OAuthServerProvider {
       Date.now() + REFRESH_TTL,
       subject,
     );
-    // A client in active use outlives its refresh tokens, so a cached DCR
-    // client_id keeps working while the connection does.
-    await this.put(
-      "client",
-      hash(client.client_id),
-      client.client_id,
-      client,
-      Date.now() + Math.max(CLIENT_TTL, REFRESH_TTL),
-    );
+    // Keep dynamically registered clients alive at least as long as refresh
+    // tokens. CIMD clients are resolved dynamically by HTTPS URL and not stored.
+    if (!isCimdClientId(client.client_id)) {
+      await this.put(
+        "client",
+        hash(client.client_id),
+        client.client_id,
+        client,
+        Date.now() + Math.max(CLIENT_TTL, REFRESH_TTL),
+      );
+    }
     return {
       access_token: access,
       token_type: "Bearer",
       expires_in: ACCESS_TTL / 1000,
       refresh_token: refresh,
-      scope: "energy:read",
+      scope: scopes.join(" "),
     };
   }
   async exchangeAuthorizationCode(
@@ -425,7 +734,8 @@ export class PluginOAuth implements OAuthServerProvider {
     // Atomic consume: of two concurrent exchanges only one gets the row.
     if (!(await this.store.take("code", hash(code), Date.now())))
       throw new InvalidGrantError("Invalid authorization grant");
-    return this.issue(client, grant.key);
+    const scopes = normalizeScopes(grant.params.scopes);
+    return this.issue(client, grant.key, scopes);
   }
   async exchangeRefreshToken(
     client: OAuthClientInformationFull,
@@ -437,13 +747,20 @@ export class PluginOAuth implements OAuthServerProvider {
     if (
       !found ||
       found.clientId !== client.client_id ||
-      resource?.href !== this.resource ||
-      scopes?.some((scope) => scope !== "energy:read")
+      resource?.href !== this.resource
     )
       throw new InvalidGrantError("Invalid refresh grant. Reconnect.");
+    const grantedScopes = normalizeScopes(found.payload.scopes);
+    let requestedScopes = grantedScopes;
+    if (scopes && scopes.length > 0) {
+      if (scopes.some((scope) => !grantedScopes.includes(scope as SupportedScope))) {
+        throw new InvalidGrantError("Invalid refresh grant. Reconnect.");
+      }
+      requestedScopes = normalizeScopes(scopes);
+    }
     if (!(await this.store.take("refresh", hash(refresh), Date.now())))
       throw new InvalidGrantError("Invalid refresh grant. Reconnect.");
-    return this.issue(client, found.payload.key);
+    return this.issue(client, found.payload.key, requestedScopes);
   }
   private async accessToken(access: string) {
     const token = await this.load<Token>("access", hash(access));
@@ -456,9 +773,18 @@ export class PluginOAuth implements OAuthServerProvider {
     return {
       token: access,
       clientId: token.clientId,
-      scopes: ["energy:read"],
+      scopes: token.payload.scopes ?? ["energy:read"],
       expiresAt: Math.floor(token.expires / 1000),
       resource: new URL(token.payload.resource),
+    };
+  }
+  async resolveAccessToken(access: string): Promise<ResolvedAccessToken> {
+    const token = await this.accessToken(access);
+    return {
+      key: token.payload.key,
+      scopes: token.payload.scopes ?? ["energy:read"],
+      clientId: token.clientId,
+      resource: token.payload.resource,
     };
   }
   async credentialForAccessToken(access: string) {
@@ -493,7 +819,7 @@ export function createOAuthApp(provider: PluginOAuth) {
       issuerUrl: new URL(provider.origin),
       resourceServerUrl: new URL(provider.resource),
       resourceName: "OilPriceAPI",
-      scopesSupported: ["energy:read"],
+      scopesSupported: [...SUPPORTED_SCOPES],
       authorizationOptions: { rateLimit },
       clientRegistrationOptions: { rateLimit },
       revocationOptions: { rateLimit },
@@ -501,6 +827,49 @@ export function createOAuthApp(provider: PluginOAuth) {
       serviceDocumentationUrl: new URL("https://www.oilpriceapi.com/support"),
     }),
   );
+  app.get("/link/callback", async (req, res) => {
+    const cookie = req.headers.cookie
+      ?.split(";")
+      .map((v) => v.trim())
+      .find((v) => v.startsWith("opa_oauth_flow="))
+      ?.slice("opa_oauth_flow=".length);
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    try {
+      const redirect = await provider.completeBridgeLink(token, cookie);
+      res.clearCookie("opa_oauth_flow", {
+        path: "/link",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      });
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      console.log(
+        JSON.stringify({
+          event: "oauth_link_completed",
+          method: "bridge",
+          platform: redirectDisplayHost(redirect),
+        }),
+      );
+      res.redirect(redirect);
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          event: "oauth_link_failed",
+          method: "bridge",
+          error: error instanceof Error ? error.constructor.name : "unknown",
+          message: error instanceof Error ? error.message.slice(0, 160) : null,
+          has_cookie: Boolean(cookie),
+        }),
+      );
+      res
+        .status(400)
+        .type("html")
+        .send(
+          '<p>Could not complete one-click connection. Please restart the connection from your AI assistant.</p><a href="https://www.oilpriceapi.com/support">Support</a>',
+        );
+    }
+  });
   app.post(
     "/link",
     express.urlencoded({ extended: false, limit: "2kb", parameterLimit: 3 }),
@@ -528,7 +897,8 @@ export function createOAuthApp(provider: PluginOAuth) {
         console.log(
           JSON.stringify({
             event: "oauth_link_completed",
-            platform: new URL(redirect).hostname,
+            method: "key",
+            platform: redirectDisplayHost(redirect),
           }),
         );
         res.redirect(redirect);
@@ -537,6 +907,7 @@ export function createOAuthApp(provider: PluginOAuth) {
         console.log(
           JSON.stringify({
             event: "oauth_link_failed",
+            method: "key",
             error: error instanceof Error ? error.constructor.name : "unknown",
             message:
               error instanceof Error ? error.message.slice(0, 160) : null,
@@ -571,10 +942,21 @@ export function createOAuthApp(provider: PluginOAuth) {
 }
 
 // One validation call per connection, so this marks which platform linked.
-function linkClient(redirectUri: string) {
-  return new URL(redirectUri).hostname === "claude.ai"
-    ? "oilpriceapi-claude-connector/0.1.0"
-    : "oilpriceapi-openai-plugin/0.1.0";
+export function linkClient(redirectUri: string) {
+  const parsed = new URL(redirectUri);
+  const host = parsed.hostname.toLowerCase();
+  if (host === "claude.ai" || host === "claude.com")
+    return "oilpriceapi-claude-connector/0.1.0";
+  if (host === "chatgpt.com") return "oilpriceapi-openai-plugin/0.1.0";
+  if (host === "grok.com" || host === "x.ai")
+    return "oilpriceapi-grok-connector/0.2.0";
+  if (host === "perplexity.ai" || host === "www.perplexity.ai")
+    return "oilpriceapi-perplexity-connector/0.2.0";
+  if (host === "smithery.ai" || host === "server.smithery.ai")
+    return "oilpriceapi-smithery-connector/0.2.0";
+  if (isLoopbackRedirect(parsed) || isNativeIdeRedirect(parsed))
+    return "oilpriceapi-ide-connector/0.2.0";
+  return `oilpriceapi-mcp-connector/0.2.0`;
 }
 
 function escapeHtml(value: string) {
@@ -603,7 +985,8 @@ function logRegistration(
   const hosts = Array.isArray(input.redirect_uris)
     ? input.redirect_uris.map((uri) => {
         try {
-          return new URL(String(uri)).host;
+          const parsed = new URL(String(uri));
+          return parsed.host || parsed.protocol;
         } catch {
           return "invalid";
         }

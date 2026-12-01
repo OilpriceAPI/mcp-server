@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 11,
+  "ledgerVersion": 12,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -783,6 +783,14 @@
         "opa_preview_well_permits"
       ],
       "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/ei/well-permits/by-formation",
+      "family": "well-lifecycle",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published formation breakdown endpoint; existing permit list/search/preview tools cover general permit workflows while formation-level grouping is evaluated separately."
     },
     {
       "operation": "GET /v1/electricity",
@@ -1797,6 +1805,11 @@
       "ledgerVersion": 11,
       "date": "2026-11-29",
       "summary": "Reconcile 8 newly published OpenAPI operations and refresh routePolicy snapshot to oilpriceapi-api@a65f472c8 (2026-11-29). Already exposed by existing tools: GET /v1/futures/wti/curve (opa_get_futures_curve), GET /v1/storage/spr (opa_get_storage), and GET /v1/ei/oil_inventories/by_product (opa_get_oil_inventories). Recorded as deferred: GET /v1/constraints/monitors, GET /v1/constraints/us, GET /v1/constraints/padd/{padd} (new constraints family), GET /v1/fuel-surcharge/rail/preview, and GET /v1/storage/history/{code}."
+    },
+    {
+      "ledgerVersion": 12,
+      "date": "2026-12-01",
+      "summary": "Record newly published GET /v1/ei/well-permits/by-formation as deferred in well-lifecycle."
     }
   ]
 }

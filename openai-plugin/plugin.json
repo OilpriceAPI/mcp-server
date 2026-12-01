@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oilpriceapi",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Source-aware energy market data",
   "author": {
     "name": "OilPriceAPI",
@@ -68,10 +68,10 @@
               "expected_behavior": "Use NLRTM and SGSIN with grade VLSFO; preserve each quote timestamp/currency/unit. Missing quotes remain unavailable. Anonymous or unentitled requests return the entitlement boundary."
             },
             {
-              "description": "Permian rig report",
-              "prompt": "Show the latest Permian rig count and change from the prior report.",
+              "description": "US drilling report",
+              "prompt": "Show the latest US rig count.",
               "tools_triggered": "energy_drilling",
-              "expected_behavior": "Anonymous requests return the entitlement boundary. Authenticated requests return unavailable while the service lacks a verified Permian/report-change contract; never substitute US totals or invent a change."
+              "expected_behavior": "Anonymous requests return the entitlement boundary. Authenticated requests return the US rig count preserving geography and report date semantics without inventing prior-report changes."
             }
           ],
           "negative": [

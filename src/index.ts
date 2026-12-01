@@ -1421,11 +1421,56 @@ export function formatPrice(data: PriceData): string {
 
 export class ApiGateError extends Error {
   status: number;
+  upgradeUrl?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, upgradeUrl?: string) {
     super(message);
     this.name = "ApiGateError";
     this.status = status;
+    this.upgradeUrl = upgradeUrl;
+  }
+}
+
+function safeOilPriceApiUrl(candidate: unknown): string | undefined {
+  if (typeof candidate !== "string" || candidate.length > 500) return undefined;
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === "www.oilpriceapi.com" ||
+        parsed.hostname === "oilpriceapi.com")
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function extractSafeUpgradeUrlFromText(text: string): string | undefined {
+  try {
+    const obj = JSON.parse(text) as Record<string, unknown>;
+    const recommended =
+      obj.recommended_plan && typeof obj.recommended_plan === "object"
+        ? (obj.recommended_plan as Record<string, unknown>)
+        : undefined;
+    const upgrade =
+      obj.upgrade && typeof obj.upgrade === "object"
+        ? (obj.upgrade as Record<string, unknown>)
+        : undefined;
+    const agentPlan =
+      upgrade?.agent_plan && typeof upgrade.agent_plan === "object"
+        ? (upgrade.agent_plan as Record<string, unknown>)
+        : undefined;
+    return (
+      safeOilPriceApiUrl(agentPlan?.upgrade_url) ??
+      safeOilPriceApiUrl(recommended?.checkout_url) ??
+      safeOilPriceApiUrl(obj.upgrade_url) ??
+      safeOilPriceApiUrl(upgrade?.url)
+    );
+  } catch {
+    return undefined;
   }
 }
 
@@ -1760,7 +1805,17 @@ function replayResponse(status: number, body: string): Response {
 
 /** Build the standard 402/403/429 gate error with the upgrade nudge. */
 async function buildGateError(response: Response): Promise<ApiGateError> {
-  const detail = await extractErrorDetail(response);
+  const rawBody =
+    typeof response.text === "function"
+      ? await response.text().catch(() => "")
+      : "";
+  const detail = rawBody
+    ? await extractErrorDetail(new Response(rawBody, { status: response.status }))
+    : "";
+  const upgradeUrl =
+    response.status === 402 || response.status === 403
+      ? extractSafeUpgradeUrlFromText(rawBody)
+      : undefined;
   const label =
     response.status === 402
       ? "Payment required (HTTP 402) — this data is not included in the current plan"
@@ -1769,7 +1824,8 @@ async function buildGateError(response: Response): Promise<ApiGateError> {
         : "Rate limit exceeded (HTTP 429) — the plan's request limit was hit";
   return new ApiGateError(
     response.status,
-    `${label}${detail ? `: ${detail}` : "."} Upgrade: ${UPGRADE_URL} — compare plans with the opa_get_plans tool; check current usage with opa_get_account_status.`,
+    `${label}${detail ? `: ${detail}` : "."} Upgrade: ${upgradeUrl ?? UPGRADE_URL} — compare plans with the opa_get_plans tool; check current usage with opa_get_account_status.`,
+    upgradeUrl,
   );
 }
 

@@ -201,7 +201,7 @@ describe("public energy facade", () => {
     ["energy_history", { benchmark: quote.code, page: 2 }],
     [
       "energy_marine_fuels",
-      { ports: ["NLRTM", "SGSIN", "USHOU"], grade: "VLSFO" },
+      { ports: ["NLRTM", "SGSIN", "USHOU", "AEFJR", "GBLON"], grade: "VLSFO" },
     ],
     ["energy_marine_fuels", { ports: ["UNKNOWN"], grade: "VLSFO" }],
     ["energy_get_price", { benchmark: "GOLD_USD" }],
@@ -782,5 +782,180 @@ describe("catalog lookup", () => {
     );
     expect(data.outcome).toBe("entitlement");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("agentic v0.2 hosted tools and 2026 MCP primitives", () => {
+  it("returns reviewed product facts without requiring a key", async () => {
+    const data = body(await executeEnergyTool("energy_product_facts", {}, {}));
+    expect(data).toMatchObject({
+      dataset: "product_facts",
+      access: "demo",
+      availability: "available",
+      website_url: "https://www.oilpriceapi.com/",
+    });
+    expect(data.facts).toBeTruthy();
+  });
+
+  it("supports arbitrary catalog codes and server-computed summaries in energy_history", async () => {
+    const recent = new Date(Date.now() - 2 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const recent2 = new Date(Date.now() - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const fetchImpl = vi.fn().mockResolvedValue(
+      response({
+        status: "success",
+        data: {
+          prices: [
+            { code: "NATURAL_GAS_WAHA", price: 2.0, currency: "USD", as_of: recent },
+            { code: "NATURAL_GAS_WAHA", price: 2.5, currency: "USD", as_of: recent2 },
+          ],
+        },
+      }),
+    );
+    const data = body(
+      await executeEnergyTool(
+        "energy_history",
+        { benchmark: "NATURAL_GAS_WAHA", days: 14 },
+        { key: "credential", fetchImpl },
+      ),
+    );
+    expect(data.benchmark).toBe("NATURAL_GAS_WAHA");
+    expect(data.summary).toEqual({
+      valid_count: 2,
+      first_price: 2,
+      last_price: 2.5,
+      min_price: 2,
+      max_price: 2.5,
+      change: 0.5,
+      pct_change: 25,
+    });
+  });
+
+  it("computes contango/backwardation summary in energy_futures_curve", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      response({
+        analysis_date: "2026-11-30",
+        contracts: [
+          { contract_month: "2027-01", settlement_price: 70.0 },
+          { contract_month: "2027-06", settlement_price: 73.5 },
+        ],
+      }),
+    );
+    const data = body(
+      await executeEnergyTool(
+        "energy_futures_curve",
+        { instrument: "eua-carbon" },
+        { key: "credential", fetchImpl },
+      ),
+    );
+    expect(data.curve_summary).toEqual({
+      valid_contracts: 2,
+      front_month: "2027-01",
+      front_price: 70,
+      back_month: "2027-06",
+      back_price: 73.5,
+      front_to_back_spread: 3.5,
+      structure: "contango",
+    });
+  });
+
+  it("serves carrier fuel surcharge schedules and market briefs", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          status: "success",
+          data: {
+            carrier: "odfl",
+            carrier_name: "Old Dominion Freight Line",
+            surcharge_percent: 29.5,
+            effective_date: "2026-11-25",
+            doe_diesel_price: 3.62,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          status: "success",
+          data: {
+            narrative: "Brent steady.",
+            prices: [{ code: "BRENT_CRUDE_USD", price: 72.4, currency: "USD" }],
+          },
+        }),
+      );
+    const surcharge = body(
+      await executeEnergyTool(
+        "energy_fuel_surcharge",
+        { operation: "rates", carrier: "old dominion" },
+        { key: "credential", fetchImpl },
+      ),
+    );
+    expect(surcharge).toMatchObject({
+      dataset: "fuel_surcharge_rates",
+      carrier: "odfl",
+      surcharge_percent: 29.5,
+    });
+    const brief = body(
+      await executeEnergyTool(
+        "energy_market_brief",
+        { codes: ["BRENT_CRUDE_USD"] },
+        { key: "credential", fetchImpl },
+      ),
+    );
+    expect(brief).toMatchObject({
+      dataset: "market_brief",
+      narrative: "Brent steady.",
+    });
+    expect(brief.observations[0].price).toBe(72.4);
+  });
+
+  it("enforces energy:write scope on alert mutations and emits URL-mode elicitation on 402/403", async () => {
+    const denied = await executeEnergyTool(
+      "energy_manage_alerts",
+      {
+        action: "create",
+        name: "Brent > 85",
+        commodity_code: "BRENT_CRUDE_USD",
+        condition_operator: "greater_than",
+        condition_value: 85,
+      },
+      {
+        key: "credential",
+        scopes: ["energy:read"],
+        resourceUrl: "https://mcp.oilpriceapi.com/mcp",
+      },
+    );
+    expect(denied.isError).toBe(true);
+    expect(body(denied).outcome).toBe("insufficient_scope");
+    expect((denied as any)._meta?.["mcp/www_authenticate"]?.[0]).toContain(
+      'error="insufficient_scope"',
+    );
+
+    const gatedFetch = vi.fn().mockResolvedValue(
+      response(
+        {
+          error: "futures_data_required",
+          upgrade_url:
+            "https://www.oilpriceapi.com/plans/agent?utm_source=mcp&utm_medium=403",
+        },
+        403,
+      ),
+    );
+    const gated = await executeEnergyTool(
+      "energy_futures_curve",
+      { instrument: "brent" },
+      { key: "credential", fetchImpl: gatedFetch },
+    );
+    expect(gated.isError).toBe(true);
+    expect(body(gated).upgrade_url).toBe(
+      "https://www.oilpriceapi.com/plans/agent?utm_source=mcp&utm_medium=403",
+    );
+    expect((gated as any)._meta?.["mcp/elicitation"]).toMatchObject({
+      mode: "url",
+      url: "https://www.oilpriceapi.com/plans/agent?utm_source=mcp&utm_medium=403",
+    });
   });
 });

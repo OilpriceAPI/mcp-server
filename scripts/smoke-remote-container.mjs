@@ -22,7 +22,16 @@ await client.connect(
 );
 try {
   const tools = await client.listTools();
-  if (tools.tools.length !== 9) throw new Error("Wrong tool inventory");
+  if (
+    tools.tools.length !== 16 ||
+    tools.tools.some((t) => !t.name.startsWith("energy_"))
+  )
+    throw new Error("Wrong tool inventory: " + tools.tools.length);
+  const serverCard = await fetch(
+    new URL("/.well-known/mcp/server-card.json", url),
+  );
+  if (!serverCard.ok)
+    throw new Error("Missing server card: " + serverCard.status);
   // Anonymous account-tool calls get a 401 sign-in challenge (lazy auth).
   const boundary = await fetch(url, {
     method: "POST",
@@ -54,7 +63,7 @@ try {
   if (!metadata.resource.endsWith("/mcp"))
     throw new Error("Missing OAuth metadata");
   console.log(
-    "Container health, initialization, nine-tool list, OAuth metadata and premium sign-in challenge passed.",
+    "Container health, initialization, hosted energy inventory, server card, OAuth metadata and premium sign-in challenge passed.",
   );
 } finally {
   await client.close();
