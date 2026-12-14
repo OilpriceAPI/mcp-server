@@ -238,9 +238,11 @@ describe("opa_get_spread passes backend parameters (#169)", () => {
       carbon_price: 20,
       chp_thermal_efficiency: 40,
       capacity_mw: 50,
+      include_decision: true,
+      buyer_segment: "btm_ai_datacenter",
     });
     expect(singleRes.urls.map(pathAndQuery)).toEqual([
-      "/v1/spreads/spark?zone=houston&heat_rate=7.5&carbon_price=20&chp_thermal_efficiency=40&capacity_mw=50",
+      "/v1/spreads/spark?zone=houston&heat_rate=7.5&carbon_price=20&chp_thermal_efficiency=40&capacity_mw=50&include_decision=true&buyer_segment=btm_ai_datacenter",
     ]);
     expect(singleRes.result.isError).not.toBe(true);
 

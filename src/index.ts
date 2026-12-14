@@ -7257,6 +7257,13 @@ export const SPREAD_SPARK_ZONES = [
   "no2",
 ] as const;
 
+export const SPREAD_BUYER_SEGMENTS = [
+  "utility_ccgt",
+  "peaker_trading",
+  "btm_ai_datacenter",
+  "industrial_chp",
+] as const;
+
 export interface SpreadRequestOptions {
   type: "crack" | "basis" | "margin" | "spark";
   pair?: string;
@@ -7271,6 +7278,8 @@ export interface SpreadRequestOptions {
   chp_thermal_efficiency?: number;
   capacity_mw?: number;
   include_components?: boolean;
+  include_decision?: boolean;
+  buyer_segment?: (typeof SPREAD_BUYER_SEGMENTS)[number];
   start_date?: string;
   end_date?: string;
 }
@@ -7297,6 +7306,8 @@ export function spreadEndpoint(
     chp_thermal_efficiency: "spark",
     capacity_mw: "spark",
     include_components: "spark",
+    include_decision: "spark",
+    buyer_segment: "spark",
   };
   for (const [param, applies] of Object.entries(owner)) {
     const val = options[param as keyof SpreadRequestOptions];
@@ -7354,6 +7365,15 @@ export function spreadEndpoint(
             "Invalid argument: carbon_price requires zone for type=spark (not supported on /spark/all).",
         };
       }
+      if (
+        options.include_decision !== undefined ||
+        options.buyer_segment !== undefined
+      ) {
+        return {
+          error:
+            "Invalid argument: include_decision and buyer_segment require zone for type=spark (not supported on /spark/all).",
+        };
+      }
       if (options.market) query.set("market", options.market);
       if (options.heat_rate !== undefined)
         query.set("heat_rate", String(options.heat_rate));
@@ -7383,11 +7403,13 @@ export function spreadEndpoint(
       historical &&
       (options.chp_thermal_efficiency !== undefined ||
         options.capacity_mw !== undefined ||
-        options.include_components !== undefined)
+        options.include_components !== undefined ||
+        options.include_decision !== undefined ||
+        options.buyer_segment !== undefined)
     ) {
       return {
         error:
-          "Invalid argument: chp_thermal_efficiency, capacity_mw, and include_components apply to latest type=spark only, not historical series.",
+          "Invalid argument: chp_thermal_efficiency, capacity_mw, include_components, include_decision, and buyer_segment apply to latest type=spark only, not historical series.",
       };
     }
     query.set("zone", options.zone);
@@ -7406,6 +7428,10 @@ export function spreadEndpoint(
       query.set("capacity_mw", String(options.capacity_mw));
     if (options.include_components !== undefined)
       query.set("include_components", String(options.include_components));
+    if (options.include_decision !== undefined)
+      query.set("include_decision", String(options.include_decision));
+    if (options.buyer_segment !== undefined)
+      query.set("buyer_segment", options.buyer_segment);
   } else if (options.index) {
     query.set("index", options.index);
   }
@@ -7518,6 +7544,18 @@ server.registerTool(
         .optional()
         .describe(
           "type=spark latest only. Set false to omit underlying leg prices and cost breakdowns, returning strictly derived spread, dispatch regime, and 90-day z-score/percentile outputs (default true).",
+        ),
+      include_decision: z
+        .boolean()
+        .optional()
+        .describe(
+          "type=spark latest with zone only. Set true to include deterministic dispatch verdict plus calibrated Grid & Regime Intelligence (margin_driver, compression_risk_72h, hedge_attractiveness) scored from 90-day z-score and live physical grid telemetry.",
+        ),
+      buyer_segment: z
+        .enum(SPREAD_BUYER_SEGMENTS)
+        .optional()
+        .describe(
+          "type=spark latest with zone only. Operating profile when include_decision=true: utility_ccgt, peaker_trading, btm_ai_datacenter, or industrial_chp.",
         ),
       start_date: z
         .string()
