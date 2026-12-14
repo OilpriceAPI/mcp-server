@@ -7270,6 +7270,7 @@ export interface SpreadRequestOptions {
   carbon_price?: number;
   chp_thermal_efficiency?: number;
   capacity_mw?: number;
+  include_components?: boolean;
   start_date?: string;
   end_date?: string;
 }
@@ -7295,6 +7296,7 @@ export function spreadEndpoint(
     carbon_price: "spark",
     chp_thermal_efficiency: "spark",
     capacity_mw: "spark",
+    include_components: "spark",
   };
   for (const [param, applies] of Object.entries(owner)) {
     const val = options[param as keyof SpreadRequestOptions];
@@ -7364,6 +7366,8 @@ export function spreadEndpoint(
         );
       if (options.capacity_mw !== undefined)
         query.set("capacity_mw", String(options.capacity_mw));
+      if (options.include_components !== undefined)
+        query.set("include_components", String(options.include_components));
       const allQs = query.toString();
       return {
         endpoint: allQs ? `/v1/spreads/spark/all?${allQs}` : "/v1/spreads/spark/all",
@@ -7378,11 +7382,12 @@ export function spreadEndpoint(
     if (
       historical &&
       (options.chp_thermal_efficiency !== undefined ||
-        options.capacity_mw !== undefined)
+        options.capacity_mw !== undefined ||
+        options.include_components !== undefined)
     ) {
       return {
         error:
-          "Invalid argument: chp_thermal_efficiency and capacity_mw apply to latest type=spark only, not historical series.",
+          "Invalid argument: chp_thermal_efficiency, capacity_mw, and include_components apply to latest type=spark only, not historical series.",
       };
     }
     query.set("zone", options.zone);
@@ -7399,6 +7404,8 @@ export function spreadEndpoint(
       );
     if (options.capacity_mw !== undefined)
       query.set("capacity_mw", String(options.capacity_mw));
+    if (options.include_components !== undefined)
+      query.set("include_components", String(options.include_components));
   } else if (options.index) {
     query.set("index", options.index);
   }
@@ -7505,6 +7512,12 @@ server.registerTool(
         .optional()
         .describe(
           "type=spark latest only. Optional plant or behind-the-meter campus capacity in MW for hourly, daily, and annualized fleet economics.",
+        ),
+      include_components: z
+        .boolean()
+        .optional()
+        .describe(
+          "type=spark latest only. Set false to return strictly OilPriceAPI derived spark spread metrics without underlying raw leg prices (default true).",
         ),
       start_date: z
         .string()
