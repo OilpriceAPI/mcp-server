@@ -326,7 +326,7 @@ All tools are prefixed with `opa_` to avoid name collisions when multiple MCP se
 | `opa_lookup_well`         | API-number lookup with promoted lifecycle and exact monthly production when available            |
 | `opa_get_well_activity`   | Recent permit counts/top operators/trends with explicit state-health warnings                    |
 | `opa_get_well_production` | US well production — beta coverage (summary/states/state/well/top_producers/cycle_time/cohorts) |
-| `opa_get_spread`          | Crack (type, crude), basis (pair, or all pairs), margin (index); optional date-range history    |
+| `opa_get_spread`          | Crack (type, crude), basis (pair, or all pairs), margin (index), spark (US/UK/EU, clean/carbon); optional date-range history |
 | `opa_get_price_statistics` | Z-score, percentile and volatility of the latest price vs its trailing window; plan-gated |
 | `opa_get_price_trend`     | Trend, RSI, SMA, support/resistance and signal, or one indicator series; plan-gated     |
 | `opa_get_price_correlation` | Correlation of two commodities (rolling series) or a matrix of up to 10; plan-gated   |
