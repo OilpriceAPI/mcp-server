@@ -7517,7 +7517,7 @@ server.registerTool(
         .boolean()
         .optional()
         .describe(
-          "type=spark latest only. Set false to return strictly OilPriceAPI derived spark spread metrics without underlying raw leg prices (default true).",
+          "type=spark latest only. Set false to omit underlying leg prices and cost breakdowns, returning strictly derived spread, dispatch regime, and 90-day z-score/percentile outputs (default true).",
         ),
       start_date: z
         .string()
