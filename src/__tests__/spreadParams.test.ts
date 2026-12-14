@@ -210,6 +210,10 @@ describe("opa_get_spread passes backend parameters (#169)", () => {
       { type: "crack", pair: "BRENT_WTI" },
       { type: "margin", start_date: "2026-02-30" },
       { type: "margin", start_date: "2026-10-10", end_date: "2026-10-01" },
+      { type: "spark", start_date: "2026-10-01" },
+      { type: "spark", zone: "houston", heat_rate: 7.0, efficiency: 52 },
+      { type: "spark", zone: "houston", market: "us" },
+      { type: "crack", zone: "houston" },
     ]) {
       const { result, urls } = await call(args);
       expect(urls, JSON.stringify(args)).toEqual([]);
@@ -218,5 +222,38 @@ describe("opa_get_spread passes backend parameters (#169)", () => {
         "invalid_argument",
       );
     }
+  });
+
+  it("spark routes /spark/all, single zone with custom physics, and /spark/historical", async () => {
+    const allRes = await call({ type: "spark", market: "eu", efficiency: 52 });
+    expect(allRes.urls.map(pathAndQuery)).toEqual([
+      "/v1/spreads/spark/all?market=eu&efficiency=52",
+    ]);
+    expect(allRes.result.isError).not.toBe(true);
+
+    const singleRes = await call({
+      type: "spark",
+      zone: "houston",
+      heat_rate: 7.5,
+      carbon_price: 20,
+      chp_thermal_efficiency: 40,
+      capacity_mw: 50,
+    });
+    expect(singleRes.urls.map(pathAndQuery)).toEqual([
+      "/v1/spreads/spark?zone=houston&heat_rate=7.5&carbon_price=20&chp_thermal_efficiency=40&capacity_mw=50",
+    ]);
+    expect(singleRes.result.isError).not.toBe(true);
+
+    const histRes = await call({
+      type: "spark",
+      zone: "de_lu",
+      efficiency: 52,
+      start_date: "2026-11-01",
+      end_date: "2026-12-01",
+    });
+    expect(histRes.urls.map(pathAndQuery)).toEqual([
+      "/v1/spreads/spark/historical?zone=de_lu&efficiency=52&start_date=2026-11-01&end_date=2026-12-01",
+    ]);
+    expect(histRes.result.isError).not.toBe(true);
   });
 });
