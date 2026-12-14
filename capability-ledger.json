@@ -1386,6 +1386,33 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/spreads/spark",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/spreads/spark/all",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/spreads/spark/historical",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/spreads/curve-structure",
       "family": "spreads",
       "status": "not_exposed",

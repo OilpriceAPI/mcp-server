@@ -2939,8 +2939,8 @@ const KEYLESS_TOOL_TEASERS: Record<string, { does: string; example: string }> =
         "TX (YYYY-MM): NNN,NNN,NNN bbl oil · N,NNN,NNN,NNN mcf gas · NNN,NNN,NNN boe",
     },
     opa_get_spread: {
-      does: "Returns refining and trading spreads: crack spreads, basis differentials, and composite refinery margins (latest or daily history).",
-      example: "3-2-1 crack spread: $XX.XX/bbl (as of YYYY-MM-DD)",
+      does: "Returns refining, trading, and power spreads: crack spreads, basis differentials, composite refinery margins, and programmable US/UK/EU spark & clean spark spreads (latest or daily history).",
+      example: "ERCOT Houston spark spread: $XX.XX/MWh | 3-2-1 crack spread: $XX.XX/bbl (as of YYYY-MM-DD)",
     },
     opa_get_fuel_surcharge: {
       does: "Returns carrier-published LTL and parcel fuel surcharge percentages with effective dates, retrieval timestamps, diesel bands where applicable, and source provenance.",
@@ -7231,13 +7231,45 @@ export const SPREAD_CRACK_CRUDES = [
   "WTI_SPOT_USD",
 ] as const;
 export const SPREAD_MARGIN_INDICES = ["usgc", "singapore", "nwe"] as const;
+export const SPREAD_SPARK_MARKETS = ["us", "uk", "eu"] as const;
+export const SPREAD_SPARK_ZONES = [
+  "houston",
+  "mid_atlantic",
+  "new_england",
+  "nyc",
+  "midwest",
+  "louisiana",
+  "southwest",
+  "socal",
+  "norcal",
+  "northwest",
+  "gb",
+  "de_lu",
+  "fr",
+  "nl",
+  "it_north",
+  "es",
+  "be",
+  "at",
+  "pl",
+  "dk1",
+  "se3",
+  "no2",
+] as const;
 
 export interface SpreadRequestOptions {
-  type: "crack" | "basis" | "margin";
+  type: "crack" | "basis" | "margin" | "spark";
   pair?: string;
   crack_type?: string;
   crude?: string;
   index?: string;
+  zone?: string;
+  market?: string;
+  heat_rate?: number;
+  efficiency?: number;
+  carbon_price?: number;
+  chp_thermal_efficiency?: number;
+  capacity_mw?: number;
   start_date?: string;
   end_date?: string;
 }
@@ -7256,9 +7288,17 @@ export function spreadEndpoint(
     crack_type: "crack",
     crude: "crack",
     index: "margin",
+    zone: "spark",
+    market: "spark",
+    heat_rate: "spark",
+    efficiency: "spark",
+    carbon_price: "spark",
+    chp_thermal_efficiency: "spark",
+    capacity_mw: "spark",
   };
   for (const [param, applies] of Object.entries(owner)) {
-    if (options[param as keyof SpreadRequestOptions] && applies !== type) {
+    const val = options[param as keyof SpreadRequestOptions];
+    if (val !== undefined && val !== "" && applies !== type) {
       return {
         error: `Invalid argument: ${param} only applies to type=${applies}; it was passed with type=${type}.`,
       };
@@ -7293,6 +7333,72 @@ export function spreadEndpoint(
   } else if (type === "crack") {
     if (options.crack_type) query.set("type", options.crack_type);
     if (options.crude) query.set("crude", options.crude);
+  } else if (type === "spark") {
+    if (options.heat_rate !== undefined && options.efficiency !== undefined) {
+      return {
+        error:
+          "Invalid argument: specify either heat_rate or efficiency for type=spark, not both.",
+      };
+    }
+    if (!options.zone) {
+      if (historical) {
+        return {
+          error: `zone must be set for spark spread history. Valid zones: ${SPREAD_SPARK_ZONES.join(", ")}.`,
+        };
+      }
+      if (options.carbon_price !== undefined) {
+        return {
+          error:
+            "Invalid argument: carbon_price requires zone for type=spark (not supported on /spark/all).",
+        };
+      }
+      if (options.market) query.set("market", options.market);
+      if (options.heat_rate !== undefined)
+        query.set("heat_rate", String(options.heat_rate));
+      if (options.efficiency !== undefined)
+        query.set("efficiency", String(options.efficiency));
+      if (options.chp_thermal_efficiency !== undefined)
+        query.set(
+          "chp_thermal_efficiency",
+          String(options.chp_thermal_efficiency),
+        );
+      if (options.capacity_mw !== undefined)
+        query.set("capacity_mw", String(options.capacity_mw));
+      const allQs = query.toString();
+      return {
+        endpoint: allQs ? `/v1/spreads/spark/all?${allQs}` : "/v1/spreads/spark/all",
+      };
+    }
+    if (options.market) {
+      return {
+        error:
+          "Invalid argument: market only applies when zone is omitted (/spark/all).",
+      };
+    }
+    if (
+      historical &&
+      (options.chp_thermal_efficiency !== undefined ||
+        options.capacity_mw !== undefined)
+    ) {
+      return {
+        error:
+          "Invalid argument: chp_thermal_efficiency and capacity_mw apply to latest type=spark only, not historical series.",
+      };
+    }
+    query.set("zone", options.zone);
+    if (options.heat_rate !== undefined)
+      query.set("heat_rate", String(options.heat_rate));
+    if (options.efficiency !== undefined)
+      query.set("efficiency", String(options.efficiency));
+    if (options.carbon_price !== undefined)
+      query.set("carbon_price", String(options.carbon_price));
+    if (options.chp_thermal_efficiency !== undefined)
+      query.set(
+        "chp_thermal_efficiency",
+        String(options.chp_thermal_efficiency),
+      );
+    if (options.capacity_mw !== undefined)
+      query.set("capacity_mw", String(options.capacity_mw));
   } else if (options.index) {
     query.set("index", options.index);
   }
@@ -7309,19 +7415,20 @@ export function spreadEndpoint(
 server.registerTool(
   "opa_get_spread",
   {
-    title: "Get Refining & Trading Spreads",
+    title: "Get Refining, Trading & Power Spark Spreads",
     description:
-      "Get refining and trading spreads: crack spreads (refining margin proxy), basis spreads (regional price differentials), and refinery margins, latest or as a daily history. Use when the user asks about crack spreads, 3-2-1 crack, refining margins, Brent-WTI, Waha or JKM/TTF vs Henry Hub basis. " +
+      "Get refining, trading, and power generation spreads: crack spreads (refining margin proxy), basis spreads (regional price differentials), refinery margins, and programmable US/UK/EU spark & clean spark spreads, latest or as a daily history. Use when the user asks about crack spreads, 3-2-1 crack, refining margins, Brent-WTI, Waha or JKM/TTF vs Henry Hub basis, or US/UK/EU spark spreads, clean spark spreads, CHP cogeneration margins, or behind-the-meter gas power dispatch. " +
       `crack: crack_type ${SPREAD_CRACK_TYPES.join("|")} (default 3-2-1) against crude ${SPREAD_CRACK_CRUDES.join("|")} (default BRENT_CRUDE_USD). ` +
       `basis: pair ${SPREAD_BASIS_PAIRS.join("|")}; omit pair to list every pair (/basis/all). ` +
       `margin: index ${SPREAD_MARGIN_INDICES.join("|")} (default usgc). ` +
-      "Pass start_date and/or end_date (YYYY-MM-DD) for daily history (backend default: last 30 days, capped at 2 years); basis history needs a pair. " +
+      `spark: zone ${SPREAD_SPARK_ZONES.join("|")} (omit zone to list every available zone via /spark/all, optionally filtered by market ${SPREAD_SPARK_MARKETS.join("|")}); optional heat_rate (4..15 MMBtu/MWh) OR efficiency (0.22..0.85 or 22..85%), carbon_price, chp_thermal_efficiency, and capacity_mw. ` +
+      "Pass start_date and/or end_date (YYYY-MM-DD) for daily history (backend default: last 30 days, capped at 2 years); basis history needs a pair and spark history needs a zone. " +
       ACCOUNT_ENTITLEMENT_GUIDANCE,
     inputSchema: {
       type: z
-        .enum(["crack", "basis", "margin"])
+        .enum(["crack", "basis", "margin", "spark"])
         .describe(
-          "Spread type: crack (refining crack spread, e.g. 3-2-1), basis (regional/grade price differential), or margin (composite refinery margin).",
+          "Spread type: crack (refining crack spread, e.g. 3-2-1), basis (regional/grade price differential), margin (composite refinery margin), or spark (US/UK/EU spark & clean spark spread).",
         ),
       pair: z
         .enum(SPREAD_BASIS_PAIRS)
@@ -7346,6 +7453,58 @@ server.registerTool(
         .optional()
         .describe(
           "type=margin only. usgc (US Gulf Coast, default), singapore, or nwe (NW Europe).",
+        ),
+      zone: z
+        .enum(SPREAD_SPARK_ZONES)
+        .optional()
+        .describe(
+          "type=spark only. Power hub or bidding zone (e.g. houston, mid_atlantic, socal, gb, de_lu, fr, nl, it_north). Omit to list all zones (/spark/all).",
+        ),
+      market: z
+        .enum(SPREAD_SPARK_MARKETS)
+        .optional()
+        .describe(
+          "type=spark only (when zone is omitted). Filter /spark/all by market: us, uk, or eu.",
+        ),
+      heat_rate: z
+        .number()
+        .min(4)
+        .max(15)
+        .optional()
+        .describe(
+          "type=spark only. Plant heat rate in MMBtu/MWh (4.0 to 15.0; US benchmark default 7.0). Mutually exclusive with efficiency.",
+        ),
+      efficiency: z
+        .number()
+        .min(0.22)
+        .max(85)
+        .optional()
+        .describe(
+          "type=spark only. Plant thermal efficiency as decimal (0.22..0.85) or percent (22..85; UK/EU benchmark default 52%). Mutually exclusive with heat_rate.",
+        ),
+      carbon_price: z
+        .number()
+        .min(0)
+        .max(1000)
+        .optional()
+        .describe(
+          "type=spark only (requires zone). Optional carbon allowance override in zone currency per tCO2.",
+        ),
+      chp_thermal_efficiency: z
+        .number()
+        .min(0.05)
+        .max(60)
+        .optional()
+        .describe(
+          "type=spark latest only. Optional CHP waste-heat recovery efficiency (0.05..0.60 or 5..60%) for boiler-displaced CHP effective spread.",
+        ),
+      capacity_mw: z
+        .number()
+        .min(0.1)
+        .max(10000)
+        .optional()
+        .describe(
+          "type=spark latest only. Optional plant or behind-the-meter campus capacity in MW for hourly, daily, and annualized fleet economics.",
         ),
       start_date: z
         .string()
