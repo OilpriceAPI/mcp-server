@@ -335,8 +335,8 @@ All tools are prefixed with `opa_` to avoid name collisions when multiple MCP se
 | `opa_get_natural_gas_storage` | EIA weekly Lower 48 working gas: level, change, year-ago, five-year average; plan-gated    |
 | `opa_get_data_quality`    | OilPriceAPI's own data-quality grades per series (completeness, freshness and more)            |
 | `opa_get_service_status`  | OilPriceAPI's own operational health by component and update tier; no API key needed           |
-| `opa_get_gas_storage_regime` | OilPriceAPI OPA-EOW EU & US end-of-winter gas storage P10/P50/P90 risk and regime shifts; no API key needed |
-| `opa_get_oil_on_the_water` | OilPriceAPI OPA-OOW AIS tanker floating storage across 5 basins and 9 global chokepoints; no API key needed |
+| `opa_get_gas_storage_regime` | OilPriceAPI OPA-EOW EU-27 & US Lower 48 (4,683 Bcf design cap) end-of-winter gas storage P10/P50/P90 risk, LNG scenarios, and regime shifts; no API key needed |
+| `opa_get_oil_on_the_water` | OilPriceAPI OPA-OOW (Pre-Launch) 5-basin stationary tanker floating storage (excludes moving cargo in transit) and 9 maritime chokepoints (EIA 1H 2025 ref); no API key needed |
 | `opa_get_account_status`  | Plan tier, request usage, remaining quota and reset date for the configured key                |
 | `opa_get_plans`           | Current subscription plans: price, request limits and included features                        |
 
