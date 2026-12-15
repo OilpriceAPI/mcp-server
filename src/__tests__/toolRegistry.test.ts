@@ -26,8 +26,8 @@ describe("MCP tool scope and profiles", () => {
     const registered = getRegisteredToolEntries(server);
 
     expect(configuration).toMatchObject({ scope: "read", profile: "all" });
-    expect(registered).toHaveLength(52);
-    expect(enabled).toHaveLength(48);
+    expect(registered).toHaveLength(54);
+    expect(enabled).toHaveLength(50);
     expect(enabled).toContain("opa_list_price_alerts");
     expect(enabled).toContain("opa_get_subscription_events");
     for (const name of WRITE_TOOL_NAMES) {
@@ -46,7 +46,7 @@ describe("MCP tool scope and profiles", () => {
     });
     const enabled = applyToolConfiguration(server, configuration);
 
-    expect(enabled).toHaveLength(52);
+    expect(enabled).toHaveLength(54);
     for (const name of WRITE_TOOL_NAMES) expect(enabled).toContain(name);
   });
 
@@ -59,8 +59,10 @@ describe("MCP tool scope and profiles", () => {
     expect(core).toEqual([
       "opa_compare_prices",
       "opa_get_account_status",
+      "opa_get_gas_storage_regime",
       "opa_get_history",
       "opa_get_history_range",
+      "opa_get_oil_on_the_water",
       "opa_get_plans",
       "opa_get_price",
       "opa_get_product_facts",
@@ -120,7 +122,7 @@ describe("generated MCP capability manifest", () => {
       scope: "read",
       profile: "all",
     });
-    expect(first.tools).toHaveLength(52);
+    expect(first.tools).toHaveLength(54);
     expect(first.tools.map((tool) => tool.name).sort()).toEqual(
       getRegisteredToolEntries(server)
         .map(([name]) => name)
@@ -129,8 +131,8 @@ describe("generated MCP capability manifest", () => {
     expect(first.resources).toContainEqual(
       expect.objectContaining({ uri: "oilpriceapi://product-facts" }),
     );
-    expect(first.inventories.read.all).toHaveLength(48);
-    expect(first.inventories.write.all).toHaveLength(52);
+    expect(first.inventories.read.all).toHaveLength(50);
+    expect(first.inventories.write.all).toHaveLength(54);
   });
 
   it("contains no credential, account, prompt, or customer response data", () => {

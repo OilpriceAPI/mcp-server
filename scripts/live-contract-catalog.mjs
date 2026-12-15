@@ -293,6 +293,18 @@ export const LIVE_CONTRACT_CATALOG = {
   opa_get_service_status: read("/v1/status", "success-envelope", "ungated", {
     args: { include_commodities: false },
   }),
+  opa_get_gas_storage_regime: read(
+    "/v1/signals/gas-storage-regime",
+    "success-envelope",
+    "ungated",
+    { args: { region: "all" } },
+  ),
+  opa_get_oil_on_the_water: read(
+    "/v1/signals/oil-on-the-water",
+    "success-envelope",
+    "ungated",
+    { args: {} },
+  ),
   opa_get_market_brief: read(
     "/v1/market-brief?codes=BRENT_CRUDE_USD",
     "success-envelope",
