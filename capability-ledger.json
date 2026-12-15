@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 12,
+  "ledgerVersion": 13,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -15,8 +15,8 @@
       "$comment": "families[].pathPrefixes and their audiences are a snapshot of this file. It is not published, so the check fails once the snapshot is older than maxAgeDays.",
       "repository": "OilpriceAPI/oilpriceapi-api",
       "path": "config/openapi_route_policy.yml",
-      "sourceCommit": "a65f472c8ee5bbc3c0445ce31ec26d9fb4080182",
-      "sourceCommitDate": "2026-11-29T20:07:33Z",
+      "sourceCommit": "ddad31699f9fd05995bc9e8a78100ef03ff1af88",
+      "sourceCommitDate": "2026-12-15T10:21:00Z",
       "maxAgeDays": 30
     }
   },
@@ -479,6 +479,27 @@
       "status": "not_exposed",
       "owner": "mcp-server",
       "reason": "Published in OpenAPI on 2026-11-29 (oilpriceapi-api#11691): GET /v1/constraints/monitors (all plans), GET /v1/constraints/us and GET /v1/constraints/padd/{padd} (Starter+ beta). Deferred pending dedicated read-only MCP tool design and live contract verification."
+    },
+    {
+      "id": "proprietary-signals",
+      "title": "OilPriceAPI proprietary physical signals (OPA-EOW and OPA-OOW)",
+      "status": "exposed",
+      "owner": "mcp-server",
+      "tools": [
+        "opa_get_gas_storage_regime",
+        "opa_get_oil_on_the_water"
+      ],
+      "reason": "Derived physical signals (weather-ensemble end-of-winter gas storage risk and AIS tanker floating storage + 9 chokepoints) added in oilpriceapi-api#12324 and exposed keyless via /v1/demo/signals/* or authenticated via /v1/signals/*.",
+      "pathPrefixes": [
+        {
+          "prefix": "/v1/signals",
+          "audience": "product_preview"
+        },
+        {
+          "prefix": "/v1/demo/signals",
+          "audience": "discovery_preview"
+        }
+      ]
     }
   ],
   "mcpOnlyTools": [
@@ -1837,6 +1858,11 @@
       "ledgerVersion": 12,
       "date": "2026-12-01",
       "summary": "Record newly published GET /v1/ei/well-permits/by-formation as deferred in well-lifecycle."
+    },
+    {
+      "ledgerVersion": 13,
+      "date": "2026-12-15",
+      "summary": "Expose keyless proprietary physical signal tools opa_get_gas_storage_regime (OPA-EOW) and opa_get_oil_on_the_water (OPA-OOW) under new proprietary-signals family (/v1/signals and /v1/demo/signals) and refresh routePolicy snapshot to oilpriceapi-api@ddad31699 (2026-12-15)."
     }
   ]
 }

@@ -8528,6 +8528,200 @@ server.registerTool(
   },
 );
 
+export interface OpaEowRegionPayload {
+  index_code?: string;
+  region?: string;
+  location?: string;
+  status?: string;
+  reason?: string;
+  current_storage_pct?: number;
+  critical_threshold_pct?: number;
+  projected_eow_p10?: number;
+  projected_eow_p50?: number;
+  projected_eow_p90?: number;
+  prob_below_critical_pct?: number;
+  prob_shift_pp?: number | null;
+  regime_shift_flag?: boolean;
+  ensemble_model_label?: string;
+  ensemble_members?: number;
+  storage_as_of?: string;
+  end_of_winter_date?: string;
+  collected_at?: string;
+}
+
+export interface OpaEowApiPayload {
+  signal?: string;
+  regions?: Record<string, OpaEowRegionPayload>;
+  rights?: string;
+}
+
+export function formatGasStorageRegime(data: OpaEowApiPayload): string {
+  const lines = [
+    "# OilPriceAPI Proprietary Physical Signal: OPA-EOW",
+    "End-of-Winter (March 31) Gas Storage Regime Risk (ECMWF 50-member + NOAA GEFS 30-member ensembles fused with GIE AGSI+ & EIA Lower 48 storage).",
+    "",
+  ];
+  const entries = Object.entries(data.regions ?? {});
+  if (entries.length === 0) {
+    lines.push("No regional ensemble snapshots are currently available.");
+  } else {
+    for (const [key, r] of entries) {
+      lines.push(`## ${r.index_code ?? `OPA-EOW-${key.toUpperCase()}`} — ${r.location ?? key.toUpperCase()}`);
+      if (r.status !== "ok") {
+        lines.push(`- Status: unavailable (${r.reason ?? "refreshing"})`);
+      } else {
+        lines.push(`- Current storage fill: ${r.current_storage_pct}% (as of ${r.storage_as_of ?? "unavailable"})`);
+        lines.push(`- Projected Mar 31 (${r.end_of_winter_date ?? "EOW"}): P10 ${r.projected_eow_p10}% | P50 ${r.projected_eow_p50}% | P90 ${r.projected_eow_p90}%`);
+        lines.push(`- Probability below ${r.critical_threshold_pct}% critical threshold: ${r.prob_below_critical_pct}%`);
+        if (r.regime_shift_flag) {
+          lines.push(`- Regime Shift Alert: YES (${r.prob_shift_pp}pp shift vs prior snapshot)`);
+        }
+        if (r.ensemble_model_label) {
+          lines.push(`- Weather model: ${r.ensemble_model_label} (${r.ensemble_members ?? "—"} members)`);
+        }
+      }
+      lines.push("");
+    }
+  }
+  lines.push("Dashboard & live SVG card: https://www.oilpriceapi.com/signals/eu-gas-winter-risk");
+  return lines.join("\n");
+}
+
+export interface OpaOowApiPayload {
+  index_code?: string;
+  status?: string;
+  message?: string;
+  as_of?: string;
+  global_floating_storage_bbl?: number | null;
+  global_floating_storage_mmbbl?: number | null;
+  week_change_mmbbl?: number | null;
+  floating_tanker_count?: number | null;
+  lng_floating_count?: number | null;
+  basins?: Record<
+    string,
+    {
+      code?: string;
+      name?: string;
+      status?: string;
+      floating_storage_mmbbl?: number | null;
+      floating_tanker_count?: number | null;
+    }
+  >;
+  chokepoints?: Array<{
+    index_code?: string;
+    code?: string;
+    name?: string;
+    bpd_capacity?: number;
+    latest_observation?: {
+      vessel_count?: number;
+      tanker_count?: number;
+      anomaly_flag?: boolean;
+      observed_at?: string;
+    } | null;
+  }>;
+}
+
+export function formatOilOnTheWater(data: OpaOowApiPayload): string {
+  const lines = [
+    "# OilPriceAPI Proprietary Physical Signal: OPA-OOW",
+    "AIS Ship Types 80-89 laden stationary tanker floating storage across 5 global basins & 9 maritime energy chokepoints.",
+    "",
+  ];
+  if (data.status !== "ok") {
+    lines.push(`- Status: ${data.status ?? "awaiting_ais_ingestion"}`);
+    if (data.message) lines.push(`- Note: ${data.message}`);
+    lines.push("- Global floating storage: unavailable (never fabricated as zero)");
+  } else {
+    lines.push(`- Global floating storage: ${data.global_floating_storage_mmbbl} MMbbl (${data.floating_tanker_count ?? "—"} laden tankers, ${data.lng_floating_count ?? 0} LNG carriers)`);
+    if (data.week_change_mmbbl != null) {
+      lines.push(`- Week-over-week change: ${data.week_change_mmbbl >= 0 ? "+" : ""}${data.week_change_mmbbl} MMbbl`);
+    }
+    if (data.as_of) lines.push(`- As of: ${data.as_of}`);
+  }
+  const basins = Object.values(data.basins ?? {});
+  if (basins.length > 0) {
+    lines.push("", "## Core Floating Storage Basins");
+    for (const b of basins) {
+      const val = b.floating_storage_mmbbl != null ? `${b.floating_storage_mmbbl} MMbbl (${b.floating_tanker_count ?? 0} tankers)` : "awaiting AIS";
+      lines.push(`- ${b.name ?? b.code}: ${val}`);
+    }
+  }
+  const chokepoints = Array.isArray(data.chokepoints) ? data.chokepoints : [];
+  if (chokepoints.length > 0) {
+    lines.push("", "## Global Energy Chokepoints");
+    for (const cp of chokepoints) {
+      const obs = cp.latest_observation
+        ? `${cp.latest_observation.tanker_count} tankers / ${cp.latest_observation.vessel_count} vessels${cp.latest_observation.anomaly_flag ? " [ANOMALY >30%]" : ""}`
+        : "awaiting initial AIS snapshot";
+      lines.push(`- ${cp.index_code ?? cp.code} (${cp.name}): ${obs}`);
+    }
+  }
+  lines.push("", "Dashboard & live SVG card: https://www.oilpriceapi.com/signals/oil-on-the-water");
+  return lines.join("\n");
+}
+
+server.registerTool(
+  "opa_get_gas_storage_regime",
+  {
+    title: "Get End-of-Winter Gas Storage Regime Risk (OPA-EOW)",
+    description:
+      "Get OilPriceAPI's proprietary OPA-EOW physical signal: EU (50-member ECMWF IFS + GIE AGSI+) and US Lower 48 (30-member NOAA GEFS + EIA) March 31 end-of-winter gas storage P10/P50/P90 percentiles, critical-floor breach probability, and probabilistic regime-shift alerts (>=15pp). Works without an API key via the cached public summary endpoint; uses the authenticated endpoint when an API key is configured.",
+    inputSchema: {
+      region: z
+        .enum(["all", "eu", "us"])
+        .default("all")
+        .describe("Region filter: 'eu', 'us', or 'all' (default: 'all')."),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+  },
+  async ({ region }) => {
+    const hasKey = Boolean(getApiKey());
+    const qs = region && region !== "all" ? `?region=${encodeURIComponent(region)}` : "";
+    const endpoint = hasKey
+      ? `/v1/signals/gas-storage-regime${qs}`
+      : withDemoClient(`/v1/demo/signals/gas-storage-regime${qs}`);
+    const outcome = await requestApi<ApiResponse<OpaEowApiPayload>>(endpoint);
+    if (!outcome.data || outcome.data.status !== "success" || !outcome.data.data) {
+      return errorResult(
+        describeUnavailable(
+          "OPA-EOW gas storage regime signal",
+          outcome,
+          "OPA-EOW gas storage regime signal is currently unavailable.",
+        ),
+      );
+    }
+    return textResult(formatGasStorageRegime(outcome.data.data));
+  },
+);
+
+server.registerTool(
+  "opa_get_oil_on_the_water",
+  {
+    title: "Get Oil on the Water Floating Storage & Chokepoints (OPA-OOW)",
+    description:
+      "Get OilPriceAPI's proprietary OPA-OOW physical signal: AIS Ship Types 80-89 laden stationary crude and product tanker floating storage across 5 core global basins plus 9 maritime energy chokepoints (Hormuz, Suez, Malacca, Bab el-Mandeb, Panama, Bosphorus, Danish Straits, Taiwan Strait, Cape of Good Hope). Works without an API key via the cached public summary endpoint; uses the authenticated endpoint when an API key is configured.",
+    inputSchema: {},
+    annotations: READ_TOOL_ANNOTATIONS,
+  },
+  async () => {
+    const hasKey = Boolean(getApiKey());
+    const endpoint = hasKey
+      ? "/v1/signals/oil-on-the-water"
+      : withDemoClient("/v1/demo/signals/oil-on-the-water");
+    const outcome = await requestApi<ApiResponse<OpaOowApiPayload>>(endpoint);
+    if (!outcome.data || outcome.data.status !== "success" || !outcome.data.data) {
+      return errorResult(
+        describeUnavailable(
+          "OPA-OOW floating storage signal",
+          outcome,
+          "OPA-OOW oil-on-the-water floating storage signal is currently unavailable.",
+        ),
+      );
+    }
+    return textResult(formatOilOnTheWater(outcome.data.data));
+  },
+);
+
 server.registerTool(
   "opa_create_price_alert",
   {
