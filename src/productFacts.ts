@@ -574,12 +574,19 @@ function loadPinnedProductFacts(): {
   sourceSchemaVersion: string;
   normalization: ProductFactsNormalization;
 } {
-  const artifact = readFileSync(
-    new URL("./product-facts.v2.json", import.meta.url),
-  );
-  const expected = readFileSync(
-    new URL("./product-facts.v2.sha256", import.meta.url),
-    "utf8",
+  // Cloudflare Workers has no bundled filesystem; worker/preload.ts injects
+  // the same pinned files as text. The checksum below still gates both paths.
+  const injected = (globalThis as Record<string, unknown>)
+    .__OPA_PINNED_PRODUCT_FACTS__ as
+    | { artifact: string; sha256: string }
+    | undefined;
+  const artifact = injected
+    ? Buffer.from(injected.artifact, "utf8")
+    : readFileSync(new URL("./product-facts.v2.json", import.meta.url));
+  const expected = (
+    injected
+      ? injected.sha256
+      : readFileSync(new URL("./product-facts.v2.sha256", import.meta.url), "utf8")
   ).trim();
   const actual = digest(artifact);
   if (actual !== expected) {
