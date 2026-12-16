@@ -261,12 +261,17 @@ export interface PluginOAuthOptions {
   capacity?: number;
   /** Shared secret with oilpriceapi-api for 1-click signed account-link callbacks. */
   linkSecret?: string;
+  /**
+   * Prune expired rows on a 30 s timer (default true). Hosts without
+   * long-lived processes, such as Cloudflare Workers, prune on a cron instead.
+   */
+  backgroundPrune?: boolean;
 }
 export class PluginOAuth implements OAuthServerProvider {
   private store: OAuthStore;
   private sealer: Sealer;
   private capacityLimit: number;
-  private cleanupTimer: ReturnType<typeof setInterval>;
+  private cleanupTimer?: ReturnType<typeof setInterval>;
   private cimdCache = new Map<
     string,
     { client: OAuthClientInformationFull; expires: number }
@@ -285,6 +290,7 @@ export class PluginOAuth implements OAuthServerProvider {
     this.sealer = options.persistence?.sealer ?? Sealer.ephemeral();
     this.capacityLimit = options.capacity ?? 1000;
     this.linkSecret = options.linkSecret;
+    if (options.backgroundPrune === false) return;
     this.cleanupTimer = setInterval(() => {
       this.store.prune(Date.now()).catch((error) =>
         console.log(
@@ -295,11 +301,11 @@ export class PluginOAuth implements OAuthServerProvider {
         ),
       );
     }, 30_000);
-    this.cleanupTimer.unref();
+    this.cleanupTimer.unref?.();
   }
   /** Stops background pruning. Closing the store is its owner's job. */
   close() {
-    clearInterval(this.cleanupTimer);
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
   }
   private async put(
     kind: RecordKind,

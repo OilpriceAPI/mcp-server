@@ -6,3 +6,5 @@ artifacts/
 oilpriceapi-*.mcpb
 node_modules
 dist-mcpb/
+.dev.vars
+.wrangler

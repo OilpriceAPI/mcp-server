@@ -1,0 +1,37 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "opa-energy-mcp",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // Route on the proxied hostname: no DNS change, and deleting the route
+  // sends traffic back to the previous origin instantly.
+  "routes": [{ "pattern": "mcp.oilpriceapi.com/*", "zone_name": "oilpriceapi.com" }],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true }
+  },
+  // Pinned product-facts files are imported as text so their SHA-256 matches.
+  "rules": [
+    { "type": "Text", "globs": ["**/product-facts.v2.json", "**/*.sha256"], "fallthrough": false }
+  ],
+  "d1_databases": [
+    {
+      "binding": "OAUTH_DB",
+      "database_name": "opa-mcp-oauth",
+      "database_id": "035a6b50-fbc3-4cc3-9f9a-2c039ea36906",
+      "migrations_dir": "worker/migrations"
+    }
+  ],
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": {
+    "OILPRICEAPI_MCP_PUBLIC_URL": "https://mcp.oilpriceapi.com",
+    "MCP_ALLOWED_ORIGINS": "https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com,https://grok.com,https://x.ai,https://www.perplexity.ai,https://perplexity.ai,https://smithery.ai,https://inspector.modelcontextprotocol.io,https://www.oilpriceapi.com"
+  }
+  // Secrets (wrangler secret put): OILPRICEAPI_MCP_OAUTH_ENCRYPTION_KEY,
+  // OILPRICEAPI_MCP_LINK_SECRET (optional; enables 1-click account linking and
+  // must match the value configured on opa-2025-nyc-api).
+}
