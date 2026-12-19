@@ -415,6 +415,39 @@ export function createRemoteServer(options: RemoteOptions) {
         edgeReject(404, "not_found");
         return json(res, 404, { error: "Not found" });
       }
+      if (req.method === "GET") {
+        const accept = String(req.headers.accept ?? "").toLowerCase();
+        if (accept.includes("text/html") && !accept.includes("text/event-stream")) {
+          const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OilPriceAPI Hosted MCP Server</title>
+<meta name="description" content="Hosted Streamable HTTP Model Context Protocol (MCP) server for OilPriceAPI energy, crude oil, gas, bunker, and spread data.">
+<link rel="canonical" href="https://www.oilpriceapi.com/mcp">
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.6;color:#0f172a;background:#f8fafc}code,pre{background:#0f172a;color:#e2e8f0;padding:2px 6px;border-radius:6px;font-size:14px}pre{padding:14px;overflow-x:auto}a{color:#ea580c;font-weight:600}</style>
+</head>
+<body>
+<h1>OilPriceAPI Hosted MCP Server</h1>
+<p>This endpoint speaks <strong>Model Context Protocol (MCP) over Streamable HTTP (<code>POST</code>)</strong>. Point Claude, Cursor, ChatGPT, or your MCP client directly at:</p>
+<pre>https://mcp.oilpriceapi.com/mcp</pre>
+<p>Latest demo benchmarks and catalog search work without credentials; full history, futures curves, spreads, marine fuels, and drilling intelligence authenticate via OAuth 2.1 or <code>X-API-Key</code>.</p>
+<ul>
+<li><a href="https://www.oilpriceapi.com/mcp">MCP Setup Guide &amp; Client Configs</a></li>
+<li><a href="https://docs.oilpriceapi.com/guides/ai-agents">AI Agent Integration Guide</a></li>
+<li><a href="https://www.oilpriceapi.com/.well-known/mcp.json">Machine-Readable MCP Discovery Manifest</a></li>
+<li><a href="https://docs.oilpriceapi.com/">OilPriceAPI Documentation</a></li>
+</ul>
+</body>
+</html>`;
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=300");
+          res.setHeader("Vary", "Accept");
+          return res.end(html);
+        }
+      }
       if (req.method !== "POST") {
         res.setHeader("Allow", "POST, OPTIONS");
         return json(res, 405, { error: "Use Streamable HTTP POST" });

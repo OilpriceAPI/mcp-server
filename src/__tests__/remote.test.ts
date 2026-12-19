@@ -462,6 +462,19 @@ describe("Streamable HTTP service", () => {
       ).toBe(403);
       expect((await fetch(base + "/unknown", { headers })).status).toBe(404);
       expect((await fetch(base + "/mcp", { headers })).status).toBe(405);
+      expect(
+        (
+          await fetch(base + "/mcp", {
+            headers: { ...headers, Accept: "text/event-stream" },
+          })
+        ).status,
+      ).toBe(405);
+      const htmlRes = await fetch(base + "/mcp", {
+        headers: { ...headers, Accept: "text/html,application/xhtml+xml" },
+      });
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-type")).toContain("text/html");
+      expect(await htmlRes.text()).toContain("https://www.oilpriceapi.com/mcp");
     }));
   it("rejects malformed, oversized, batch and non-JSON requests", async () =>
     service(async (base) => {
