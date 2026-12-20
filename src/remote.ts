@@ -23,6 +23,7 @@ import {
   handoffCategoryForTool,
   requiresWriteScope,
 } from "./energyPlugin.js";
+import { createDemoProxyFetch } from "./demoProxyAuth.js";
 
 const KEY_PATTERN = /^[A-Za-z0-9_.-]{16,256}$/;
 
@@ -243,11 +244,15 @@ export interface RemoteOptions {
   oauth?: PluginOAuth;
   demoCache?: DemoCache;
   demoCatalogCache?: DemoCache;
+  demoProxySecret?: string;
 }
 export function createRemoteServer(options: RemoteOptions) {
   const publicUrl = new URL(options.publicUrl);
   const cache = options.demoCache ?? new DemoCache();
   const demoCatalogCache = options.demoCatalogCache ?? new DemoCache();
+  const toolFetch = createDemoProxyFetch(options.fetchImpl ?? fetch, {
+    secret: options.demoProxySecret,
+  });
   const apiKeyValidator = new ApiKeyValidationCache(options.fetchImpl ?? fetch);
   const oauthApp = options.oauth ? createOAuthApp(options.oauth) : undefined;
   const authLimit = new VelocityLimit(60);
@@ -658,7 +663,7 @@ export function createRemoteServer(options: RemoteOptions) {
         server = createEnergyServer({
           key,
           scopes,
-          fetchImpl: options.fetchImpl,
+          fetchImpl: toolFetch,
           demoCache: cache,
           demoCatalogCache,
           signal: abort.signal,
@@ -714,6 +719,11 @@ export async function startRemote() {
   const server = createRemoteServer({
     publicUrl,
     oauth,
+    demoProxySecret:
+      process.env.MCP_DEMO_PROXY_SECRET ||
+      process.env.OILPRICEAPI_MCP_LINK_SECRET ||
+      process.env.MCP_OAUTH_LINK_SECRET ||
+      undefined,
     challenge: process.env.OPENAI_APPS_CHALLENGE,
     allowedOrigins: (process.env.MCP_ALLOWED_ORIGINS ?? "")
       .split(",")
