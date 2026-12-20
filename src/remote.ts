@@ -241,11 +241,13 @@ export interface RemoteOptions {
   oauthRateLimit?: VelocityLimit;
   maxConcurrency?: number;
   oauth?: PluginOAuth;
+  demoCache?: DemoCache;
+  demoCatalogCache?: DemoCache;
 }
 export function createRemoteServer(options: RemoteOptions) {
   const publicUrl = new URL(options.publicUrl);
-  const cache = new DemoCache();
-  const demoCatalogCache = new DemoCache();
+  const cache = options.demoCache ?? new DemoCache();
+  const demoCatalogCache = options.demoCatalogCache ?? new DemoCache();
   const apiKeyValidator = new ApiKeyValidationCache(options.fetchImpl ?? fetch);
   const oauthApp = options.oauth ? createOAuthApp(options.oauth) : undefined;
   const authLimit = new VelocityLimit(60);

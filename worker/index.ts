@@ -1,9 +1,11 @@
 import "./preload.js";
 import { handleAsNodeRequest } from "cloudflare:node";
 import { createRemoteServer } from "../src/remote.js";
+import { DemoCache } from "../src/energyPlugin.js";
 import { PluginOAuth } from "../src/pluginOAuth.js";
 import { Sealer } from "../src/oauthStore.js";
 import { D1OAuthStore, type D1Like } from "./d1OAuthStore.js";
+import { D1DemoCacheStore } from "./d1DemoCacheStore.js";
 
 interface Env {
   OAUTH_DB: D1Like;
@@ -31,6 +33,7 @@ function boot(env: Env): Promise<void> {
     throw new Error("OILPRICEAPI_MCP_OAUTH_ENCRYPTION_KEY is required");
 
   const store = new D1OAuthStore(env.OAUTH_DB);
+  const demoCacheStore = new D1DemoCacheStore(env.OAUTH_DB);
   const oauth = new PluginOAuth(publicUrl, fetch, {
     persistence: { store, sealer },
     capacity: 50_000,
@@ -41,6 +44,11 @@ function boot(env: Env): Promise<void> {
   const server = createRemoteServer({
     publicUrl,
     oauth,
+    demoCache: new DemoCache({ store: demoCacheStore, key: "demo_prices" }),
+    demoCatalogCache: new DemoCache({
+      store: demoCacheStore,
+      key: "demo_commodities",
+    }),
     challenge: env.OPENAI_APPS_CHALLENGE,
     allowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
     writeEvent: (event) => console.log(JSON.stringify(event)),
@@ -59,8 +67,11 @@ export default {
   },
 
   async scheduled(_controller: unknown, env: Env): Promise<void> {
+    const now = Date.now();
     const store = new D1OAuthStore(env.OAUTH_DB);
-    await store.prune(Date.now());
+    const demoCacheStore = new D1DemoCacheStore(env.OAUTH_DB);
+    await store.prune(now);
+    await demoCacheStore.prune(now);
     console.log(JSON.stringify({ event: "oauth_store_pruned" }));
   },
 };
