@@ -408,27 +408,68 @@ export interface EnergyPluginOptions {
   signal?: AbortSignal;
   resourceUrl?: string;
 }
+export interface DemoCacheEntry {
+  data: unknown;
+  fetchedAt: string;
+  expires: number;
+}
+export interface DemoCacheStore {
+  get(key: string, now: number): Promise<DemoCacheEntry | undefined>;
+  put(key: string, entry: DemoCacheEntry): Promise<void>;
+  prune?(now: number): Promise<void>;
+}
+export interface DemoCacheOptions {
+  store?: DemoCacheStore;
+  key?: string;
+  ttlMs?: number;
+}
 export class DemoCache {
-  private cached?: { data: unknown; expires: number; fetchedAt: string };
+  private cached?: DemoCacheEntry;
   private pending?: Promise<{ data: unknown; fetchedAt: string }>;
+  private readonly store?: DemoCacheStore;
+  private readonly key?: string;
+  private readonly ttlMs: number;
+  constructor(options: DemoCacheOptions = {}) {
+    this.store = options.store;
+    this.key = options.key;
+    this.ttlMs = options.ttlMs ?? 3_600_000;
+  }
   async get(
     load: () => Promise<unknown>,
   ): Promise<{ data: unknown; fetchedAt: string }> {
     if (this.cached && this.cached.expires > Date.now()) return this.cached;
     if (this.pending) return this.pending;
-    this.pending = load()
-      .then((data) => {
-        const entry = {
-          data,
-          fetchedAt: new Date().toISOString(),
-          expires: Date.now() + 3_600_000,
-        };
-        this.cached = entry;
-        return entry;
-      })
-      .finally(() => {
-        this.pending = undefined;
-      });
+    this.pending = (async () => {
+      if (this.store && this.key) {
+        try {
+          const persisted = await this.store.get(this.key, Date.now());
+          if (persisted && persisted.expires > Date.now()) {
+            this.cached = persisted;
+            return persisted;
+          }
+        } catch {
+          // A transient backing-store read error must not block demo responses.
+        }
+      }
+      const data = await load();
+      const now = Date.now();
+      const entry: DemoCacheEntry = {
+        data,
+        fetchedAt: new Date(now).toISOString(),
+        expires: now + this.ttlMs,
+      };
+      this.cached = entry;
+      if (this.store && this.key) {
+        try {
+          await this.store.put(this.key, entry);
+        } catch {
+          // A transient backing-store write error must not discard fresh data.
+        }
+      }
+      return entry;
+    })().finally(() => {
+      this.pending = undefined;
+    });
     return this.pending;
   }
 }
