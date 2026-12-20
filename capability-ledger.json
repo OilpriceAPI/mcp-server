@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 13,
+  "ledgerVersion": 14,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -1194,6 +1194,30 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/maritime/arbitrage",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published maritime bunker arbitrage endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/maritime/compliance-cost",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published EU ETS/FuelEU maritime compliance-cost estimator; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "POST /v1/maritime/compliance-cost",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published POST variant of EU ETS/FuelEU maritime compliance-cost estimator; deferred pending measured MCP demand."
+    },
+    {
       "operation": "GET /v1/meta/limits",
       "family": "plans",
       "status": "not_exposed",
@@ -1863,6 +1887,11 @@
       "ledgerVersion": 13,
       "date": "2026-12-15",
       "summary": "Expose keyless proprietary physical signal tools opa_get_gas_storage_regime (OPA-EOW) and opa_get_oil_on_the_water (OPA-OOW) under new proprietary-signals family (/v1/signals and /v1/demo/signals) and refresh routePolicy snapshot to oilpriceapi-api@ddad31699 (2026-12-15)."
+    },
+    {
+      "ledgerVersion": 14,
+      "date": "2026-12-20",
+      "summary": "Record newly published maritime operations (GET /v1/maritime/arbitrage, GET /v1/maritime/compliance-cost, POST /v1/maritime/compliance-cost) as deferred in marine. No tool exposure change."
     }
   ]
 }
