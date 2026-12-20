@@ -790,7 +790,8 @@ export class ProductFactsProvider {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
-      const response = await this.fetchImpl(this.url, {
+      const fetchFn = this.fetchImpl;
+      const response = await fetchFn(this.url, {
         headers: this.requestHeaders,
         signal: controller.signal,
       });

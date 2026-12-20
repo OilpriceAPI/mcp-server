@@ -69,7 +69,8 @@ class ApiKeyValidationCache {
     const timer = setTimeout(() => abort.abort(), 8_000);
     let valid = false;
     try {
-      const response = await this.fetchImpl(
+      const fetchFn = this.fetchImpl;
+      const response = await fetchFn(
         (process.env.OILPRICEAPI_BASE_URL ?? "https://api.oilpriceapi.com") +
           "/v1/dashboard",
         {

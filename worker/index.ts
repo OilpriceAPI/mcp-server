@@ -36,7 +36,10 @@ function boot(env: Env): Promise<void> {
 
   const store = new D1OAuthStore(env.OAUTH_DB);
   const demoCacheStore = new D1DemoCacheStore(env.OAUTH_DB);
-  const oauth = new PluginOAuth(publicUrl, fetch, {
+  // Wrap global fetch so invoking it as a stored callback/property never binds
+  // a non-global `this` receiver (workerd throws TypeError: Illegal invocation).
+  const workerFetch: typeof fetch = (input, init) => fetch(input, init);
+  const oauth = new PluginOAuth(publicUrl, workerFetch, {
     persistence: { store, sealer },
     capacity: 50_000,
     linkSecret: env.OILPRICEAPI_MCP_LINK_SECRET || undefined,
@@ -46,6 +49,7 @@ function boot(env: Env): Promise<void> {
   const server = createRemoteServer({
     publicUrl,
     oauth,
+    fetchImpl: workerFetch,
     demoCache: new DemoCache({ store: demoCacheStore, key: "demo_prices" }),
     demoCatalogCache: new DemoCache({
       store: demoCacheStore,
