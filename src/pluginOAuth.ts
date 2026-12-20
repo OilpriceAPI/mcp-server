@@ -357,7 +357,8 @@ export class PluginOAuth implements OAuthServerProvider {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 5_000);
     try {
-      const response = await this.fetchImpl(id, {
+      const fetchFn = this.fetchImpl;
+      const response = await fetchFn(id, {
         headers: { Accept: "application/json" },
         redirect: "error",
         signal: abort.signal,
@@ -604,7 +605,8 @@ export class PluginOAuth implements OAuthServerProvider {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 10_000);
     try {
-      const response = await this.fetchImpl(
+      const fetchFn = this.fetchImpl;
+      const response = await fetchFn(
         (process.env.OILPRICEAPI_BASE_URL ?? "https://api.oilpriceapi.com") +
           "/v1/dashboard",
         {
