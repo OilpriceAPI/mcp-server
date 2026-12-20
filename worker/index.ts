@@ -12,6 +12,8 @@ interface Env {
   OILPRICEAPI_MCP_PUBLIC_URL: string;
   OILPRICEAPI_MCP_OAUTH_ENCRYPTION_KEY: string;
   OILPRICEAPI_MCP_LINK_SECRET?: string;
+  MCP_DEMO_PROXY_SECRET?: string;
+  MCP_OAUTH_LINK_SECRET?: string;
   MCP_ALLOWED_ORIGINS?: string;
   OPENAI_APPS_CHALLENGE?: string;
   OILPRICEAPI_KEY?: string;
@@ -49,6 +51,11 @@ function boot(env: Env): Promise<void> {
       store: demoCacheStore,
       key: "demo_commodities",
     }),
+    demoProxySecret:
+      env.MCP_DEMO_PROXY_SECRET ||
+      env.OILPRICEAPI_MCP_LINK_SECRET ||
+      env.MCP_OAUTH_LINK_SECRET ||
+      undefined,
     challenge: env.OPENAI_APPS_CHALLENGE,
     allowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
     writeEvent: (event) => console.log(JSON.stringify(event)),

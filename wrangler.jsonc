@@ -33,5 +33,7 @@
   }
   // Secrets (wrangler secret put): OILPRICEAPI_MCP_OAUTH_ENCRYPTION_KEY,
   // OILPRICEAPI_MCP_LINK_SECRET (optional; enables 1-click account linking and
-  // must match the value configured on opa-2025-nyc-api).
+  // hosted demo HMAC signing; must match MCP_OAUTH_LINK_SECRET on
+  // opa-2025-nyc-api), MCP_DEMO_PROXY_SECRET (optional override for demo HMAC
+  // signing).
 }
