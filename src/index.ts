@@ -124,7 +124,7 @@ export {
 const API_BASE =
   process.env.OILPRICEAPI_BASE_URL || "https://api.oilpriceapi.com";
 const VERIFY_ENDPOINT = "/v1/verify";
-export const MCP_VERSION = "3.9.0";
+export const MCP_VERSION = "3.10.0";
 export const CLIENT_MARKER = `oilpriceapi-mcp/${MCP_VERSION}`;
 export const USER_AGENT = CLIENT_MARKER;
 
