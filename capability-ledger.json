@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 14,
+  "ledgerVersion": 15,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -463,9 +463,10 @@
       "owner": "mcp-server",
       "tools": [
         "opa_get_data_quality",
-        "opa_get_service_status"
+        "opa_get_service_status",
+        "opa_verify_price_signature"
       ],
-      "reason": "Per-series grades are served from the preview /v1/data-quality family (opa_get_data_quality); the keyless operational snapshot GET /v1/status is exposed by opa_get_service_status (ledger 9).",
+      "reason": "Per-series grades are served from the preview /v1/data-quality family (opa_get_data_quality); the keyless operational snapshot GET /v1/status is exposed by opa_get_service_status (ledger 9); keyless Ed25519 price receipt verification POST /v1/verify is exposed by opa_verify_price_signature (ledger 15).",
       "pathPrefixes": [
         {
           "prefix": "/v1/data-quality",
@@ -1797,6 +1798,15 @@
       "reason": "Write action; needs an explicit write-scope decision before exposure."
     },
     {
+      "operation": "POST /v1/verify",
+      "family": "data-quality",
+      "status": "exposed",
+      "tools": [
+        "opa_verify_price_signature"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "POST /v1/webhooks",
       "family": "webhooks",
       "status": "not_exposed",
@@ -1892,6 +1902,11 @@
       "ledgerVersion": 14,
       "date": "2026-12-20",
       "summary": "Record newly published maritime operations (GET /v1/maritime/arbitrage, GET /v1/maritime/compliance-cost, POST /v1/maritime/compliance-cost) as deferred in marine. No tool exposure change."
+    },
+    {
+      "ledgerVersion": 15,
+      "date": "2026-12-24",
+      "summary": "Expose keyless Ed25519 cryptographic receipt verification POST /v1/verify via opa_verify_price_signature (offline JWKS verification via node:crypto with POST /v1/verify online fallback) in data-quality."
     }
   ]
 }

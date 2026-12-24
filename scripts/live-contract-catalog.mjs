@@ -25,6 +25,12 @@ export const LIVE_CONTRACT_CATALOG = {
     reason:
       "The tool reads the packaged, checksum-verified product-facts artifact; its public origin is covered by the separate live product-facts smoke.",
   },
+  opa_verify_price_signature: {
+    mode: "non-network",
+    classification: "offline-ed25519-verifier",
+    reason:
+      "Verifies Ed25519 price receipts offline via node:crypto and cached /.well-known/jwks.json with optional POST /v1/verify fallback; covered by unit tests.",
+  },
   opa_get_price: read(
     "/v1/prices/latest?by_code=BRENT_CRUDE_USD",
     "success-envelope",

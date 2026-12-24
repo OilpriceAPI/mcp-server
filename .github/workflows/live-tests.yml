@@ -68,6 +68,7 @@ jobs:
       - run: npm run smoke:public-claims
       - run: npm run smoke:product-facts
       - run: npm run smoke:package
+      - run: npm run smoke:mcpb
       - run: npm run smoke:docker
       - name: Remote MCP container smoke (no account credential)
         run: |
