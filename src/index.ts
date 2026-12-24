@@ -74,6 +74,41 @@ import {
   formatQuoteDelta,
 } from "./currency.js";
 import { withDemoClient } from "./demoClient.js";
+import {
+  HEADER_CONTENT_SHA256,
+  HEADER_KEY_ID,
+  HEADER_SIGNATURE,
+  HEADER_SIGNATURE_ALGORITHM,
+  HEADER_SIGNATURE_TIMESTAMP,
+  HEADER_VERIFY_URL,
+  canonicalSigningMessage,
+  clearJwksCache,
+  computeContentSha256,
+  decodeSignatureV1,
+  extractSignatureHeaders,
+  formatSignatureProvenance,
+  verifyApiResponseSignature,
+  verifyPriceSignature,
+  type SignatureProvenance,
+} from "./signatureVerification.js";
+
+export {
+  HEADER_CONTENT_SHA256,
+  HEADER_KEY_ID,
+  HEADER_SIGNATURE,
+  HEADER_SIGNATURE_ALGORITHM,
+  HEADER_SIGNATURE_TIMESTAMP,
+  HEADER_VERIFY_URL,
+  canonicalSigningMessage,
+  clearJwksCache,
+  computeContentSha256,
+  decodeSignatureV1,
+  extractSignatureHeaders,
+  formatSignatureProvenance,
+  verifyApiResponseSignature,
+  verifyPriceSignature,
+  type SignatureProvenance,
+};
 
 export {
   PINNED_PRODUCT_FACTS,
@@ -88,6 +123,7 @@ export {
 // API Configuration
 const API_BASE =
   process.env.OILPRICEAPI_BASE_URL || "https://api.oilpriceapi.com";
+const VERIFY_ENDPOINT = "/v1/verify";
 export const MCP_VERSION = "3.9.0";
 export const CLIENT_MARKER = `oilpriceapi-mcp/${MCP_VERSION}`;
 export const USER_AGENT = CLIENT_MARKER;
@@ -1419,15 +1455,66 @@ export function formatPrice(data: PriceData): string {
 // per-tool edits.
 // ---------------------------------------------------------------------------
 
+export const HEADER_BILLING_STATUS = "X-OilPriceAPI-Billing-Status";
+export const HEADER_BILLING_ACTION = "X-OilPriceAPI-Billing-Action";
+
+const BENIGN_BILLING_STATUSES = new Set(["active", "ok", "healthy", "none"]);
+
+export interface BillingNotice {
+  status: string | null;
+  action: string | null;
+}
+
+export function extractBillingNotice(
+  headers?: HeaderSource | null,
+): BillingNotice | null {
+  if (!headers) return null;
+  const status = headerValue(headers, HEADER_BILLING_STATUS)?.trim() || null;
+  const action = headerValue(headers, HEADER_BILLING_ACTION)?.trim() || null;
+  if (!status && !action) return null;
+  if (!action && status && BENIGN_BILLING_STATUSES.has(status.toLowerCase())) {
+    return null;
+  }
+  return { status, action };
+}
+
+export function formatBillingNotice(
+  notice: BillingNotice | null | undefined,
+): string {
+  if (!notice || (!notice.status && !notice.action)) return "";
+  if (notice.status && notice.action) {
+    return `⚠ Billing status (${notice.status}): ${notice.action}`;
+  }
+  if (notice.status) {
+    return `⚠ Billing status: ${notice.status}`;
+  }
+  return `⚠ Billing action: ${notice.action}`;
+}
+
 export class ApiGateError extends Error {
   status: number;
   upgradeUrl?: string;
+  checkoutUrl?: string;
+  creditPackCheckoutUrl?: string;
+  billingNotice?: BillingNotice | null;
 
-  constructor(status: number, message: string, upgradeUrl?: string) {
+  constructor(
+    status: number,
+    message: string,
+    upgradeUrl?: string,
+    extra?: {
+      checkoutUrl?: string;
+      creditPackCheckoutUrl?: string;
+      billingNotice?: BillingNotice | null;
+    },
+  ) {
     super(message);
     this.name = "ApiGateError";
     this.status = status;
     this.upgradeUrl = upgradeUrl;
+    this.checkoutUrl = extra?.checkoutUrl;
+    this.creditPackCheckoutUrl = extra?.creditPackCheckoutUrl;
+    this.billingNotice = extra?.billingNotice ?? null;
   }
 }
 
@@ -1448,30 +1535,84 @@ function safeOilPriceApiUrl(candidate: unknown): string | undefined {
   return undefined;
 }
 
-function extractSafeUpgradeUrlFromText(text: string): string | undefined {
+function safeCheckoutUrl(candidate: unknown): string | undefined {
+  if (typeof candidate !== "string" || candidate.length > 2048) return undefined;
   try {
-    const obj = JSON.parse(text) as Record<string, unknown>;
-    const recommended =
-      obj.recommended_plan && typeof obj.recommended_plan === "object"
-        ? (obj.recommended_plan as Record<string, unknown>)
-        : undefined;
-    const upgrade =
-      obj.upgrade && typeof obj.upgrade === "object"
-        ? (obj.upgrade as Record<string, unknown>)
-        : undefined;
-    const agentPlan =
-      upgrade?.agent_plan && typeof upgrade.agent_plan === "object"
-        ? (upgrade.agent_plan as Record<string, unknown>)
-        : undefined;
-    return (
-      safeOilPriceApiUrl(agentPlan?.upgrade_url) ??
-      safeOilPriceApiUrl(recommended?.checkout_url) ??
-      safeOilPriceApiUrl(obj.upgrade_url) ??
-      safeOilPriceApiUrl(upgrade?.url)
-    );
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === "www.oilpriceapi.com" ||
+        parsed.hostname === "oilpriceapi.com" ||
+        parsed.hostname === "api.oilpriceapi.com" ||
+        parsed.hostname === "checkout.stripe.com" ||
+        parsed.hostname === "buy.stripe.com")
+    ) {
+      return parsed.href;
+    }
   } catch {
     return undefined;
   }
+  return undefined;
+}
+
+interface ExtractedCheckoutUrls {
+  upgradeUrl?: string;
+  checkoutUrl?: string;
+  creditPackCheckoutUrl?: string;
+}
+
+function extractCheckoutUrlsFromText(text: string): ExtractedCheckoutUrls {
+  try {
+    const obj = JSON.parse(text) as Record<string, unknown>;
+    const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : undefined;
+    const recommended = asRecord(obj.recommended_plan);
+    const upgrade = asRecord(obj.upgrade);
+    const agentPlan = asRecord(upgrade?.agent_plan);
+    const creditPack = asRecord(obj.credit_pack);
+    const recovery = asRecord(obj.recovery);
+    const nestedError = asRecord(obj.error);
+
+    const checkoutUrl =
+      safeCheckoutUrl(obj.checkout_url) ??
+      safeCheckoutUrl(recommended?.checkout_url) ??
+      safeCheckoutUrl(upgrade?.checkout_url) ??
+      safeCheckoutUrl(recovery?.checkout_url) ??
+      safeCheckoutUrl(nestedError?.checkout_url);
+
+    const creditPackCheckoutUrl =
+      safeCheckoutUrl(obj.credit_pack_checkout_url) ??
+      safeCheckoutUrl(recommended?.credit_pack_checkout_url) ??
+      safeCheckoutUrl(upgrade?.credit_pack_checkout_url) ??
+      safeCheckoutUrl(creditPack?.checkout_url) ??
+      safeCheckoutUrl(recovery?.credit_pack_checkout_url) ??
+      safeCheckoutUrl(nestedError?.credit_pack_checkout_url);
+
+    const upgradeUrl =
+      safeOilPriceApiUrl(agentPlan?.upgrade_url) ??
+      safeOilPriceApiUrl(recommended?.checkout_url) ??
+      safeOilPriceApiUrl(obj.upgrade_url) ??
+      safeOilPriceApiUrl(upgrade?.url) ??
+      checkoutUrl;
+
+    return { upgradeUrl, checkoutUrl, creditPackCheckoutUrl };
+  } catch {
+    return {};
+  }
+}
+
+function formatCheckoutSuffix(urls: ExtractedCheckoutUrls): string {
+  const primary = urls.upgradeUrl ?? urls.checkoutUrl ?? UPGRADE_URL;
+  const parts = [`Upgrade: ${primary}`];
+  if (urls.checkoutUrl && urls.checkoutUrl !== primary) {
+    parts.push(`Checkout: ${urls.checkoutUrl}`);
+  }
+  if (urls.creditPackCheckoutUrl) {
+    parts.push(`One-time $9 credit pack: ${urls.creditPackCheckoutUrl}`);
+  }
+  return `${parts.join(" | ")} — compare plans with the opa_get_plans tool; check current usage with opa_get_account_status.`;
 }
 
 /** Extract the API's own error/limit message from a response body, if any. */
@@ -1797,10 +1938,14 @@ async function readBodyText(response: Response): Promise<string> {
 
 /**
  * buildGateError() consumes the body, so hand it a shim carrying the text we
- * already read. It only ever touches `status` and `text()`.
+ * already read. It touches `status`, `text()`, and `headers`.
  */
-function replayResponse(status: number, body: string): Response {
-  return { status, text: async () => body } as unknown as Response;
+function replayResponse(
+  status: number,
+  body: string,
+  headers?: HeaderSource,
+): Response {
+  return { status, headers, text: async () => body } as unknown as Response;
 }
 
 /** Build the standard 402/403/429 gate error with the upgrade nudge. */
@@ -1812,10 +1957,16 @@ async function buildGateError(response: Response): Promise<ApiGateError> {
   const detail = rawBody
     ? await extractErrorDetail(new Response(rawBody, { status: response.status }))
     : "";
-  const upgradeUrl =
-    response.status === 402 || response.status === 403
-      ? extractSafeUpgradeUrlFromText(rawBody)
-      : undefined;
+  const urls =
+    response.status === 402 ||
+    response.status === 403 ||
+    response.status === 429
+      ? extractCheckoutUrlsFromText(rawBody)
+      : {};
+  const billingNotice = extractBillingNotice(response.headers);
+  const billingSuffix = billingNotice
+    ? ` ${formatBillingNotice(billingNotice)}`
+    : "";
   const label =
     response.status === 402
       ? "Payment required (HTTP 402) — this data is not included in the current plan"
@@ -1824,8 +1975,13 @@ async function buildGateError(response: Response): Promise<ApiGateError> {
         : "Rate limit exceeded (HTTP 429) — the plan's request limit was hit";
   return new ApiGateError(
     response.status,
-    `${label}${detail ? `: ${detail}` : "."} Upgrade: ${upgradeUrl ?? UPGRADE_URL} — compare plans with the opa_get_plans tool; check current usage with opa_get_account_status.`,
-    upgradeUrl,
+    `${label}${detail ? `: ${detail}` : "."} ${formatCheckoutSuffix(urls)}${billingSuffix}`,
+    urls.upgradeUrl,
+    {
+      checkoutUrl: urls.checkoutUrl,
+      creditPackCheckoutUrl: urls.creditPackCheckoutUrl,
+      billingNotice,
+    },
   );
 }
 
@@ -1960,11 +2116,15 @@ export interface ApiRequestOutcome<T> {
   status: number;
   detail: string;
   /**
-   * Response headers of a successful request. Pagination totals on some
-   * endpoints (X-Total, X-Total-Pages on /v1/prices/historical) travel only
-   * in headers, and a page that hides them is a silent partial answer (#113).
+   * Response headers of a successful (or failed) request. Pagination totals on
+   * some endpoints (X-Total, X-Total-Pages on /v1/prices/historical), Ed25519
+   * signature headers, and proactive billing notices travel in headers.
    */
   headers?: { get(name: string): string | null };
+  /** Exact raw wire bytes when a response carries X-OilPriceAPI-Signature. */
+  rawBytes?: Buffer;
+  /** Proactive billing notice extracted from X-OilPriceAPI-Billing-* headers. */
+  billingNotice?: BillingNotice | null;
 }
 
 export async function makeApiRequest<T>(
@@ -2026,6 +2186,25 @@ export async function requestApi<T>(
         });
 
         if (response.ok) {
+          // Capture exact raw wire bytes before JSON parsing when the response
+          // is cryptographically signed, using clone() so response.json() still
+          // runs (preserving live-contract-fields Proxy tracing and test mocks).
+          let rawBytes: Buffer | undefined;
+          const hasSignature = Boolean(
+            response.headers && headerValue(response.headers, HEADER_SIGNATURE),
+          );
+          if (hasSignature && typeof response.clone === "function") {
+            try {
+              const cloned = response.clone();
+              if (typeof cloned.arrayBuffer === "function") {
+                rawBytes = Buffer.from(await cloned.arrayBuffer());
+              } else if (typeof cloned.text === "function") {
+                rawBytes = Buffer.from(await cloned.text(), "utf8");
+              }
+            } catch {
+              // Tolerate minimal test mocks whose clone() is incomplete.
+            }
+          }
           // The body read stays inside the budget (#84): a response that opens
           // and then stalls mid-body is cut off too.
           return {
@@ -2033,6 +2212,8 @@ export async function requestApi<T>(
             status: response.status,
             detail: "",
             headers: response.headers,
+            rawBytes,
+            billingNotice: extractBillingNotice(response.headers),
           };
         }
 
@@ -2044,6 +2225,8 @@ export async function requestApi<T>(
             data: null,
             status: 401,
             detail: await extractErrorDetail(response),
+            headers: response.headers,
+            billingNotice: extractBillingNotice(response.headers),
           };
         }
 
@@ -2065,8 +2248,19 @@ export async function requestApi<T>(
           // succeed and only spends more of an already-exhausted allowance.
           // This is the ONLY branch that sells an upgrade (#101).
           if (classification.kind === "durable_quota") {
-            const gate = await buildGateError(replayResponse(429, body));
-            throw new ApiGateError(429, gate.message + resetHint(retryAfterMs));
+            const gate = await buildGateError(
+              replayResponse(429, body, response.headers),
+            );
+            throw new ApiGateError(
+              429,
+              gate.message + resetHint(retryAfterMs),
+              gate.upgradeUrl,
+              {
+                checkoutUrl: gate.checkoutUrl,
+                creditPackCheckoutUrl: gate.creditPackCheckoutUrl,
+                billingNotice: gate.billingNotice,
+              },
+            );
           }
 
           const detail = await extractErrorDetail(replayResponse(429, body));
@@ -2127,6 +2321,8 @@ export async function requestApi<T>(
           data: null,
           status: response.status,
           detail: await extractErrorDetail(response),
+          headers: response.headers,
+          billingNotice: extractBillingNotice(response.headers),
         };
       } catch (error) {
         if (error instanceof ApiGateError) throw error;
@@ -2172,27 +2368,32 @@ export function describeRequestFailure(
   outcome: ApiRequestOutcome<unknown>,
 ): string {
   const detail = outcome.detail ? `: ${outcome.detail}` : "";
+  const billingNotice =
+    outcome.billingNotice ?? extractBillingNotice(outcome.headers);
+  const billingSuffix = billingNotice
+    ? ` ${formatBillingNotice(billingNotice)}`
+    : "";
   if (outcome.status === 404) {
     // The API answers a route miss and an empty dataset with the same
     // NOT_FOUND code; only the message tells them apart (#146).
     if (/^no route matches/i.test(outcome.detail)) {
-      return `${label} could not be read: the API has no route for the request this server made (HTTP 404${detail}). This is a defect in the MCP server's request path, not a data or plan limit — report it at ${ISSUES_URL}.`;
+      return `${label} could not be read: the API has no route for the request this server made (HTTP 404${detail}). This is a defect in the MCP server's request path, not a data or plan limit — report it at ${ISSUES_URL}.${billingSuffix}`;
     }
     if (!outcome.detail) {
-      return `${label} could not be read: the API returned HTTP 404 with no explanation. This is not an account or plan restriction.`;
+      return `${label} could not be read: the API returned HTTP 404 with no explanation. This is not an account or plan restriction.${billingSuffix}`;
     }
-    return `${label} is not currently available from the API (HTTP 404${detail}). This is a data-availability limit on the API side — not an account or plan restriction.`;
+    return `${label} is not currently available from the API (HTTP 404${detail}). This is a data-availability limit on the API side — not an account or plan restriction.${billingSuffix}`;
   }
   if (outcome.status === 401) {
-    return `${label} could not be read because authentication failed (HTTP 401${detail}). Check that OILPRICEAPI_KEY is set to a valid key; get one at ${SIGNUP_URL}.`;
+    return `${label} could not be read because authentication failed (HTTP 401${detail}). Check that OILPRICEAPI_KEY is set to a valid key; get one at ${SIGNUP_URL}.${billingSuffix}`;
   }
   if (outcome.status >= 500) {
-    return `${label} could not be read because the API returned HTTP ${outcome.status}${detail}. That is a temporary server-side failure — retry shortly.`;
+    return `${label} could not be read because the API returned HTTP ${outcome.status}${detail}. That is a temporary server-side failure — retry shortly.${billingSuffix}`;
   }
   if (outcome.status === 0) {
-    return `${label} could not be read because the request to the API failed${detail || " (network or transport error)"}. Retry shortly.`;
+    return `${label} could not be read because the request to the API failed${detail || " (network or transport error)"}. Retry shortly.${billingSuffix}`;
   }
-  return `${label} could not be read: the API returned HTTP ${outcome.status}${detail}.`;
+  return `${label} could not be read: the API returned HTTP ${outcome.status}${detail}.${billingSuffix}`;
 }
 
 /**
@@ -2411,7 +2612,17 @@ export function alertHttpError(
   // Genuine plan gate (402/403) or durable quota exhaustion (429) — the only
   // cases where a larger plan actually changes the outcome (#17, #109).
   if (result.status === 402 || result.status === 403 || result.status === 429) {
-    msg += ` Upgrade: ${UPGRADE_URL} — compare plans with the opa_get_plans tool; check current usage with opa_get_account_status.`;
+    const bodyText =
+      result.rawBody ??
+      (result.body && typeof result.body === "object"
+        ? JSON.stringify(result.body)
+        : "");
+    const urls = extractCheckoutUrlsFromText(bodyText);
+    msg += ` ${formatCheckoutSuffix(urls)}`;
+  }
+  const billingNotice = extractBillingNotice(result.headers);
+  if (billingNotice) {
+    msg += ` ${formatBillingNotice(billingNotice)}`;
   }
   return msg;
 }
@@ -3042,12 +3253,47 @@ server.registerTool(
   },
 );
 
+/**
+ * Attach proactive billing notices (X-OilPriceAPI-Billing-Status/Action) and
+ * offline-verified Ed25519 cryptographic receipts (X-OilPriceAPI-Signature)
+ * when present on a live API response. Returns `text` unchanged when neither
+ * header family is present.
+ */
+async function appendResponseProvenance(
+  text: string,
+  outcome: Pick<ApiRequestOutcome<unknown>, "headers" | "rawBytes">,
+  options: { auditReceipt?: boolean; label?: string } = {},
+): Promise<string> {
+  const additions: string[] = [];
+  const billingNotice = extractBillingNotice(outcome.headers);
+  if (billingNotice) {
+    additions.push(formatBillingNotice(billingNotice));
+  }
+  if (outcome.headers && extractSignatureHeaders(outcome.headers)) {
+    const provenance = await verifyApiResponseSignature(
+      outcome.headers,
+      outcome.rawBytes,
+      { apiBase: API_BASE },
+    );
+    if (provenance) {
+      additions.push(
+        formatSignatureProvenance(provenance, {
+          auditReceipt: options.auditReceipt,
+          label: options.label,
+        }),
+      );
+    }
+  }
+  if (additions.length === 0) return text;
+  return `${text}\n\n${additions.join("\n\n")}`;
+}
+
 server.registerTool(
   "opa_get_price",
   {
     title: "Get Commodity Price",
     description:
-      "Get the latest available, source-timestamped value for an energy commodity. Use when the user asks about a single commodity's latest price. Accepts natural language ('brent oil', 'diesel') or API codes ('WTI_USD'). Returns price, currency, available change fields, and timestamp. For multiple commodities at once, use opa_market_overview. For price trends, use opa_get_history.",
+      "Get the latest available, source-timestamped value for an energy commodity. Use when the user asks about a single commodity's latest price. Accepts natural language ('brent oil', 'diesel') or API codes ('WTI_USD'). Returns price, currency, available change fields, timestamp, and verified Ed25519 cryptographic receipt metadata when signed by the API. For multiple commodities at once, use opa_market_overview. For price trends, use opa_get_history.",
     inputSchema: {
       commodity: z
         .string()
@@ -3064,9 +3310,10 @@ server.registerTool(
     const resolved = resolveOrError(commodity);
     if ("error" in resolved) return resolved.error;
 
-    const response = await makeApiRequest<ApiResponse<PriceData>>(
+    const outcome = await requestApi<ApiResponse<PriceData>>(
       `/v1/prices/latest?by_code=${resolved.code}`,
     );
+    const response = outcome.data;
 
     if (!response || response.status !== "success") {
       return errorResult(
@@ -3074,8 +3321,12 @@ server.registerTool(
       );
     }
 
+    const baseText = `${formatPrice(response.data)}\n\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`;
     return textResult(
-      `${formatPrice(response.data)}\n\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`,
+      await appendResponseProvenance(baseText, outcome, {
+        auditReceipt: true,
+        label: resolved.code,
+      }),
     );
   },
 );
@@ -3100,10 +3351,11 @@ server.registerTool(
     // Keyless demo mode (#16): serve from /v1/demo/prices.
     if (!getApiKey()) return demoMarketOverviewResult(category);
 
-    const response =
-      await makeApiRequest<ApiResponse<{ data: AllPricesData }>>(
+    const outcome =
+      await requestApi<ApiResponse<{ data: AllPricesData }>>(
         "/v1/prices/all",
       );
+    const response = outcome.data;
 
     if (!response || response.status !== "success") {
       return errorResult(
@@ -3243,7 +3495,12 @@ server.registerTool(
       )} UTC | Data from [OilPriceAPI](https://oilpriceapi.com)_`,
     );
 
-    return textResult(sections.join("\n"));
+    return textResult(
+      await appendResponseProvenance(sections.join("\n"), outcome, {
+        auditReceipt: true,
+        label: "market_overview",
+      }),
+    );
   },
 );
 
@@ -3269,6 +3526,11 @@ server.registerTool(
     if (!getApiKey()) return demoComparePricesResult(commodities);
 
     const results: PriceData[] = [];
+    const signedLegs: Array<{
+      code: string;
+      outcome: ApiRequestOutcome<ApiResponse<PriceData>>;
+    }> = [];
+    let billingNotice: BillingNotice | null = null;
     // #104: what the caller asked for and did not get. Both lists used to be
     // rendered ONLY when fewer than two commodities came back, so a 3-way
     // request that half-succeeded returned a clean 2-way comparison with no
@@ -3286,9 +3548,16 @@ server.registerTool(
       const outcome = await requestApi<ApiResponse<PriceData>>(
         `/v1/prices/latest?by_code=${resolved.code}`,
       );
+      if (!billingNotice) {
+        billingNotice =
+          outcome.billingNotice ?? extractBillingNotice(outcome.headers);
+      }
 
       if (outcome.data?.status === "success") {
         results.push(outcome.data.data);
+        if (outcome.headers && extractSignatureHeaders(outcome.headers)) {
+          signedLegs.push({ code: resolved.code, outcome });
+        }
         continue;
       }
       unavailable.push(
@@ -3368,6 +3637,22 @@ server.registerTool(
     }
 
     sections.push(`\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`);
+
+    if (billingNotice) {
+      sections.push(`\n${formatBillingNotice(billingNotice)}`);
+    }
+    for (const leg of signedLegs) {
+      const provenance = await verifyApiResponseSignature(
+        leg.outcome.headers,
+        leg.outcome.rawBytes,
+        { apiBase: API_BASE },
+      );
+      if (provenance) {
+        sections.push(
+          `\n${formatSignatureProvenance(provenance, { auditReceipt: true, label: leg.code })}`,
+        );
+      }
+    }
 
     return textResult(sections.join("\n"));
   },
@@ -3986,7 +4271,12 @@ server.registerTool(
     }
     text += `\n\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`;
 
-    return textResult(text);
+    return textResult(
+      await appendResponseProvenance(text, outcome, {
+        auditReceipt: true,
+        label: `futures/${slug}`,
+      }),
+    );
   },
 );
 
@@ -4051,7 +4341,12 @@ server.registerTool(
     text += `\n**Market Structure**: ${structure} (front ${formatFuturesPrice(front, responseCurrency, basis)} vs back ${formatFuturesPrice(back, responseCurrency, basis)})`;
     text += `\n\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`;
 
-    return textResult(text);
+    return textResult(
+      await appendResponseProvenance(text, outcome, {
+        auditReceipt: true,
+        label: `futures/${slug}/curve`,
+      }),
+    );
   },
 );
 
@@ -4975,7 +5270,12 @@ server.registerTool(
     const portCount = new Set(rows.map(({ port: p }) => p)).size;
     text += `\n_${rows.length} price${rows.length === 1 ? "" : "s"} across ${portCount} port${portCount === 1 ? "" : "s"} | Data from [OilPriceAPI](https://oilpriceapi.com)_`;
 
-    return textResult(text);
+    return textResult(
+      await appendResponseProvenance(text, outcome, {
+        auditReceipt: true,
+        label: "marine_fuels",
+      }),
+    );
   },
 );
 
@@ -5163,7 +5463,12 @@ server.registerTool(
       text += `| ${isoDate(f.as_of)} | ${reportedValue(f.price)} | ${reportedValue(f.currency)} | ${reportedValue(f.unit)} | ${reportedValue(collected(f))} |\n`;
     }
     text += `\n_${dates.length} assessment dates from ${rows.length} rows; where a date was collected more than once, the most recently collected value is shown. | Data from [OilPriceAPI](https://oilpriceapi.com)_`;
-    return textResult(text);
+    return textResult(
+      await appendResponseProvenance(text, outcome, {
+        auditReceipt: true,
+        label: `${fuel_type}_${port}`,
+      }),
+    );
   },
 );
 
@@ -5317,9 +5622,10 @@ server.registerTool(
     }
 
     const code = `DIESEL_RETAIL_STATE_${stateCode}_USD`;
-    const response = await makeApiRequest<ApiResponse<PriceData>>(
+    const outcome = await requestApi<ApiResponse<PriceData>>(
       `/v1/prices/latest?by_code=${code}`,
     );
+    const response = outcome.data;
 
     if (!response || response.status !== "success") {
       return errorResult(
@@ -5341,7 +5647,12 @@ server.registerTool(
     text += `- **Source**: AAA\n`;
     text += `\n_Data from [OilPriceAPI](https://oilpriceapi.com)_`;
 
-    return textResult(text);
+    return textResult(
+      await appendResponseProvenance(text, outcome, {
+        auditReceipt: true,
+        label: code,
+      }),
+    );
   },
 );
 
@@ -5398,9 +5709,10 @@ server.registerTool(
     });
     if ("error" in mapped) return errorResult(mapped.error);
 
-    const response = await makeApiRequest<ApiResponse<FuelSurchargeData>>(
+    const outcome = await requestApi<ApiResponse<FuelSurchargeData>>(
       mapped.endpoint,
     );
+    const response = outcome.data;
 
     if (!response || response.status !== "success") {
       const target = mapped.carrier
@@ -5411,10 +5723,16 @@ server.registerTool(
       );
     }
 
+    const formatted = formatFuelSurchargeData(response.data, {
+      mode: mapped.resolvedMode,
+      history: Boolean(history),
+    });
     return textResult(
-      formatFuelSurchargeData(response.data, {
-        mode: mapped.resolvedMode,
-        history: Boolean(history),
+      await appendResponseProvenance(formatted, outcome, {
+        auditReceipt: true,
+        label: mapped.carrier
+          ? `fuel_surcharge/${mapped.carrier}`
+          : `fuel_surcharge/${mapped.resolvedMode}`,
       }),
     );
   },
@@ -5637,7 +5955,16 @@ server.registerTool(
         ),
       );
     }
-    return textResult(formatFuelSurchargeCalculation(data.data, method));
+    return textResult(
+      await appendResponseProvenance(
+        formatFuelSurchargeCalculation(data.data, method),
+        outcome,
+        {
+          auditReceipt: true,
+          label: `fuel_surcharge_calc/${region ?? "national"}`,
+        },
+      ),
+    );
   },
 );
 
@@ -8238,11 +8565,12 @@ server.registerTool(
   async () => {
     if (!getApiKey()) return keylessTeaserResult("opa_get_account_status");
 
-    const response =
-      await makeApiRequest<ApiResponse<DashboardData>>("/v1/dashboard");
+    const outcome =
+      await requestApi<ApiResponse<DashboardData>>("/v1/dashboard");
+    const response = outcome.data;
     if (!response || response.status !== "success") {
       return errorResult(
-        "Could not read account status. If this persists, verify the OILPRICEAPI_KEY is valid.",
+        describeRequestFailure("Account status", outcome),
       );
     }
     const usage = response.data.usage ?? {};
@@ -8256,7 +8584,7 @@ server.registerTool(
     if (month.reset_at) text += `- **Quota resets:** ${month.reset_at}\n`;
     text +=
       "\nTo see what higher plans include, call opa_get_plans. Gated tools state their required plan in their descriptions.";
-    return textResult(text);
+    return textResult(await appendResponseProvenance(text, outcome));
   },
 );
 
@@ -8753,6 +9081,101 @@ server.registerTool(
       );
     }
     return textResult(formatOilOnTheWater(outcome.data.data));
+  },
+);
+
+server.registerTool(
+  "opa_verify_price_signature",
+  {
+    title: "Verify Ed25519 Price Signature",
+    description:
+      "Cryptographically verify a signed OilPriceAPI response (audit-ready price, diesel, bunker, or fuel-surcharge receipt) using Ed25519. Verifies offline via Node.js node:crypto against cached https://api.oilpriceapi.com/.well-known/jwks.json, with optional POST /v1/verify online verification fallback. Canonical signed message: `${X-OilPriceAPI-Signature-Timestamp}.${X-OilPriceAPI-Content-SHA256}` (UTF-8), signature header format `v1=<base64url>`. Requires no API key.",
+    inputSchema: {
+      signature: z
+        .string()
+        .min(1)
+        .describe(
+          "Signature header value (`v1=<base64url>`) from X-OilPriceAPI-Signature.",
+        ),
+      timestamp: z
+        .string()
+        .min(1)
+        .describe(
+          "Signing timestamp from X-OilPriceAPI-Signature-Timestamp (ISO-8601 UTC).",
+        ),
+      body: z
+        .string()
+        .optional()
+        .describe(
+          "Exact raw JSON response body bytes received from OilPriceAPI. Provide body and/or content_sha256.",
+        ),
+      content_sha256: z
+        .string()
+        .optional()
+        .describe(
+          "Lowercase 64-character hex SHA-256 digest of the raw response body (X-OilPriceAPI-Content-SHA256).",
+        ),
+      key_id: z
+        .string()
+        .optional()
+        .describe(
+          "Optional key identifier from X-OilPriceAPI-Key-Id. When omitted, every published Ed25519 key in JWKS is tried.",
+        ),
+      algorithm: z
+        .string()
+        .optional()
+        .describe(
+          "Optional signature algorithm from X-OilPriceAPI-Signature-Algorithm (expected: Ed25519).",
+        ),
+      verify_url: z
+        .string()
+        .optional()
+        .describe(
+          "Optional verification endpoint URL from X-OilPriceAPI-Verify-URL (defaults to https://api.oilpriceapi.com/v1/verify).",
+        ),
+      mode: z
+        .enum(["auto", "offline", "online"])
+        .default("auto")
+        .describe(
+          "Verification mode: auto (offline JWKS with POST /v1/verify fallback), offline (JWKS only), or online (POST /v1/verify).",
+        ),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+  },
+  async ({
+    signature,
+    timestamp,
+    body,
+    content_sha256,
+    key_id,
+    algorithm,
+    verify_url,
+    mode,
+  }) => {
+    if (body === undefined && !content_sha256?.trim()) {
+      return errorResult(
+        "Provide at least one of `body` (exact raw response text) or `content_sha256` (64-char hex SHA-256 digest).",
+      );
+    }
+
+    const result = await verifyPriceSignature(
+      {
+        signature,
+        timestamp,
+        body,
+        content_sha256,
+        key_id,
+        algorithm,
+        verify_url: verify_url ?? `${API_BASE}${VERIFY_ENDPOINT}`,
+        mode: mode ?? "auto",
+      },
+      { apiBase: API_BASE },
+    );
+
+    const summary = formatSignatureProvenance(result, { auditReceipt: true });
+    return textResult(
+      `${summary}\n\n\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``,
+    );
   },
 );
 

@@ -37,6 +37,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, ToolCategory> = {
   opa_get_service_status: "core",
   opa_get_gas_storage_regime: "core",
   opa_get_oil_on_the_water: "core",
+  opa_verify_price_signature: "core",
   opa_get_futures: "market",
   opa_get_futures_curve: "market",
   opa_get_futures_history: "market",
@@ -83,6 +84,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, ToolCategory> = {
 
 const KEYLESS_TOOLS = new Set([
   "opa_get_product_facts",
+  "opa_verify_price_signature",
   "opa_get_plans",
   "opa_get_service_status",
   "opa_get_gas_storage_regime",
@@ -457,13 +459,15 @@ export function buildCapabilityManifest(
       category: TOOL_CATEGORY_BY_NAME[name],
       access: WRITE_TOOLS.has(name) ? ("write" as const) : ("read" as const),
       apiKey:
-        name === "opa_get_product_facts"
+        name === "opa_get_product_facts" ||
+        name === "opa_verify_price_signature"
           ? ("none" as const)
           : KEYLESS_TOOLS.has(name)
             ? ("optional" as const)
             : ("required" as const),
       entitlement:
         name === "opa_get_product_facts" ||
+        name === "opa_verify_price_signature" ||
         name === "opa_get_service_status" ||
         name === "opa_get_gas_storage_regime" ||
         name === "opa_get_oil_on_the_water"

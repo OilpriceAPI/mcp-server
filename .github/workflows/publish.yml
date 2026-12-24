@@ -21,6 +21,7 @@ jobs:
       contents: read
     outputs:
       artifact_manifest_sha256: ${{ steps.pack.outputs.artifact_manifest_sha256 }}
+      mcpb_manifest_sha256: ${{ steps.pack_mcpb.outputs.mcpb_manifest_sha256 }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -124,6 +125,33 @@ jobs:
         with:
           name: verified-npm-package
           path: ${{ runner.temp }}/release-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
+      # Pack and verify the Claude Desktop bundle (.mcpb) BEFORE npm publish
+      # so no release can ever publish without a validated, version-synced .mcpb
+      # (#145).
+      - name: Pack and verify Claude Desktop bundle (.mcpb)
+        id: pack_mcpb
+        run: |
+          set -euo pipefail
+          MCPB_OUT="$RUNNER_TEMP/mcpb-artifact"
+          node scripts/package-mcpb.mjs "$RUNNER_TEMP/mcpb-build"
+          VERSION=$(jq -er '.version' package.json)
+          BUNDLE="oilpriceapi-$VERSION.mcpb"
+          mkdir -p "$MCPB_OUT"
+          mv "$RUNNER_TEMP/mcpb-build/$BUNDLE" "$MCPB_OUT/$BUNDLE"
+          (
+            cd "$MCPB_OUT"
+            sha256sum "$BUNDLE" > mcpb.sha256
+            printf '%s\n' "$BUNDLE" > bundle-filename.txt
+            echo "mcpb_manifest_sha256=$(sha256sum mcpb.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          )
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-mcpb-bundle
+          path: ${{ runner.temp }}/mcpb-artifact/
           if-no-files-found: error
           retention-days: 1
 
@@ -296,33 +324,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: verify
+    env:
+      EXPECTED_MCPB_MANIFEST_SHA256: ${{ needs.verify.outputs.mcpb_manifest_sha256 }}
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          persist-credentials: false
+          name: verified-mcpb-bundle
+          path: ${{ runner.temp }}/mcpb-artifact
 
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: "22"
-
-      - name: Build
-        run: |
-          npm ci
-          npm run build
-
-      # Every release ships a bundle. v2.4.2 was the last one that did, and
-      # Desktop/Connectors installs stayed pinned to it (#145).
-      - name: Pack .mcpb
-        run: node scripts/package-mcpb.mjs "$RUNNER_TEMP/mcpb"
-
-      - name: Upload bundle to the GitHub release
+      # Every release ships the exact validated .mcpb packed during verify.
+      # v2.4.2 was the last one that did for months, pinning Desktop/Connectors
+      # installs to it (#145).
+      - name: Verify and upload bundle to the GitHub release
+        working-directory: ${{ runner.temp }}/mcpb-artifact
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          VERSION=$(jq -er '.version' package.json)
-          gh release upload "$TAG" "$RUNNER_TEMP/mcpb/oilpriceapi-$VERSION.mcpb" \
+          set -euo pipefail
+          ACTUAL_MANIFEST_SHA256=$(sha256sum mcpb.sha256 | cut -d' ' -f1)
+          if [ "$ACTUAL_MANIFEST_SHA256" != "$EXPECTED_MCPB_MANIFEST_SHA256" ]; then
+            echo "::error::MCPB artifact manifest does not match the unprivileged verify job"
+            exit 1
+          fi
+          sha256sum -c mcpb.sha256
+          BUNDLE=$(cat bundle-filename.txt)
+          test -s "$BUNDLE"
+          gh release upload "$TAG" "$BUNDLE" \
             --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 
 async function readJson(path) {
   return JSON.parse(
@@ -73,6 +73,23 @@ if (registryDescriptionLength > 100) {
     `server.json description is ${registryDescriptionLength} characters; registry maximum is 100`,
   );
 }
+
+if (
+  manifest.name !== "oilpriceapi" ||
+  manifest.server?.type !== "node" ||
+  manifest.server?.entry_point !== "build/index.js" ||
+  !Array.isArray(manifest.server?.mcp_config?.args) ||
+  !manifest.server.mcp_config.args.includes("${__dirname}/build/index.js")
+) {
+  throw new Error(
+    "manifest.json desktop bundle entry point or mcp_config.args drifted from build/index.js.",
+  );
+}
+
+if (typeof manifest.icon !== "string" || !manifest.icon.trim()) {
+  throw new Error("manifest.json must declare an icon file.");
+}
+await access(new URL(`../${manifest.icon}`, import.meta.url));
 
 if (process.env.GITHUB_REF_TYPE === "tag") {
   const expectedTag = `v${expected}`;

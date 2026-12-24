@@ -29,6 +29,7 @@
     "smoke:public-claims": "node scripts/public-claims-smoke.mjs",
     "smoke:product-facts": "node scripts/product-facts-smoke.mjs",
     "smoke:package": "node scripts/package-smoke.mjs",
+    "smoke:mcpb": "node scripts/smoke-mcpb.mjs",
     "smoke:docker": "node scripts/docker-smoke.mjs",
     "test:product-facts": "npm run build && npm run smoke:product-facts",
     "verify:release-metadata": "node scripts/verify-release-metadata.mjs",

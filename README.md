@@ -33,7 +33,8 @@ https://mcp.oilpriceapi.com/mcp
 - **Prompts** — analyst templates for briefings, spread analysis, gas markets, diesel costs, and supply analysis
 - **Natural language** — ask for "brent oil" or "natural gas", not codes
 - **Broad catalog** — oil, gas, coal, refined products, metals, forex, bunker fuels, state diesel, and selected energy-intelligence datasets; access varies by plan and account
-- **Smart errors** — unrecognized commodities get suggestions, not silent fallbacks
+- **Ed25519 cryptographic receipts** — live signed responses include verified cryptographic provenance (`signed`, `signature_verified`, `key_id`, `verify_url`), and `opa_verify_price_signature` verifies receipts offline via `node:crypto` against `/.well-known/jwks.json` or online via `POST /v1/verify`
+- **Smart errors & billing recovery** — unrecognized commodities get suggestions, proactive `X-OilPriceAPI-Billing-Status` / `X-OilPriceAPI-Billing-Action` headers surface early warnings, and HTTP 402 responses surface one-time `$9` `credit_pack_checkout_url` alongside `checkout_url`
 
 ## Quick Start
 
@@ -335,6 +336,7 @@ All tools are prefixed with `opa_` to avoid name collisions when multiple MCP se
 | `opa_get_natural_gas_storage` | EIA weekly Lower 48 working gas: level, change, year-ago, five-year average; plan-gated    |
 | `opa_get_data_quality`    | OilPriceAPI's own data-quality grades per series (completeness, freshness and more)            |
 | `opa_get_service_status`  | OilPriceAPI's own operational health by component and update tier; no API key needed           |
+| `opa_verify_price_signature` | Verify an Ed25519 cryptographic price receipt offline via cached JWKS or online via `POST /v1/verify`; no API key needed |
 | `opa_get_gas_storage_regime` | OilPriceAPI OPA-EOW EU-27 & US Lower 48 (4,683 Bcf design cap) end-of-winter gas storage P10/P50/P90 risk, LNG scenarios, and regime shifts; no API key needed |
 | `opa_get_oil_on_the_water` | OilPriceAPI OPA-OOW (Pre-Launch) 5-basin stationary tanker floating storage (excludes moving cargo in transit) and 9 maritime chokepoints (EIA 1H 2025 ref); no API key needed |
 | `opa_get_account_status`  | Plan tier, request usage, remaining quota and reset date for the configured key                |
