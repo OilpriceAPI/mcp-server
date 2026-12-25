@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 15,
+  "ledgerVersion": 16,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -173,14 +173,15 @@
     },
     {
       "id": "futures-expanded",
-      "title": "Expanded futures: gasoil, TTF, JKM, carbon, forward curves, OHLC and intraday",
+      "title": "Expanded futures: gasoil, TTF, JKM, carbon, UK NBP gas, Irish power, forward curves, OHLC and intraday",
       "status": "partial",
       "owner": "mcp-server",
       "tools": [
         "opa_get_futures",
-        "opa_get_futures_curve"
+        "opa_get_futures_curve",
+        "opa_get_futures_history"
       ],
-      "reason": "Latest and curve for all eight instruments are exposed through preview /v1/futures/{slug} and /curve routes. OHLC, intraday and non-canonical history stay deferred until the API publishes stable schemas (route policy: product_preview).",
+      "reason": "Latest and curve for eight instruments are exposed through preview /v1/futures/{slug} and /curve routes. UK NBP gas and Irish power (ledger 16) have a settlement curve on the base route and per-contract /historical, and no other sub-routes. OHLC, intraday and non-canonical history stay deferred until the API publishes stable schemas (route policy: product_preview).",
       "pathPrefixes": [
         {
           "prefix": "/v1/futures",
@@ -982,6 +983,25 @@
       "reason": "Venue alias of GET /v1/futures/wti; opa_get_futures maps ice-wti input to the canonical slug."
     },
     {
+      "operation": "GET /v1/futures/irish-power",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures",
+        "opa_get_futures_curve"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/futures/irish-power/historical",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures_history"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/futures/natural-gas",
       "family": "futures",
       "status": "exposed",
@@ -1007,6 +1027,25 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Calendar spreads are derivable from opa_get_futures_curve; selection 2 (#124) shipped settlement history only, so spreads stay deferred until measured demand says otherwise."
+    },
+    {
+      "operation": "GET /v1/futures/nbp-gas",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures",
+        "opa_get_futures_curve"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/futures/nbp-gas/historical",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures_history"
+      ],
+      "owner": "mcp-server"
     },
     {
       "operation": "GET /v1/futures/oman",
@@ -1907,6 +1946,11 @@
       "ledgerVersion": 15,
       "date": "2026-12-24",
       "summary": "Expose keyless Ed25519 cryptographic receipt verification POST /v1/verify via opa_verify_price_signature (offline JWKS verification via node:crypto with POST /v1/verify online fallback) in data-quality."
+    },
+    {
+      "ledgerVersion": 16,
+      "date": "2026-12-25",
+      "summary": "Expose the UK NBP gas and Irish power settlement curves and per-contract settlement history (GET /v1/futures/nbp-gas, /v1/futures/irish-power and their /historical routes) in futures-expanded."
     }
   ]
 }
