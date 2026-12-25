@@ -50,7 +50,7 @@ const row = (
 
 const NBP = {
   name: "UK NBP Natural Gas Futures",
-  exchange: "ICE Futures Europe",
+  source: "market_reporting",
   currency: "GBp",
   unit: "pence per therm",
   trade_date: "2026-12-23",
@@ -63,7 +63,7 @@ const NBP = {
 };
 const IRISH = {
   name: "Irish SEM Baseload Power Futures",
-  exchange: "EEX",
+  source: "market_reporting",
   currency: "EUR",
   unit: "EUR per MWh",
   note: "Thinly traded. On days without trades the exchange may set the settlement from other price sources.",
@@ -206,7 +206,7 @@ describe("opa_get_futures for settlement-curve families", () => {
 describe("opa_get_futures_history for settlement-curve families", () => {
   const history = {
     name: NBP.name,
-    exchange: NBP.exchange,
+    source: NBP.source,
     currency: "GBp",
     unit: "pence per therm",
     contract: "2027-Q1",

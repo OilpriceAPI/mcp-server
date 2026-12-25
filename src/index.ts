@@ -604,7 +604,6 @@ interface SettlementCurveContract {
 
 interface SettlementCurveData {
   unit?: string;
-  exchange?: string;
   note?: string;
   trade_date?: string;
   stale?: boolean;
@@ -613,7 +612,6 @@ interface SettlementCurveData {
 
 interface SettlementHistoryData {
   unit?: string;
-  exchange?: string;
   note?: string;
   contract?: string;
   settlements?: Array<{ trade_date: string; settlement: number }>;
@@ -4304,7 +4302,6 @@ function settlementCurveContext(
     `- **Unit**: ${unit}. No currency conversion is applied.`,
     `- _${SETTLEMENT_CURVE_NOTES[slug]}_`,
   ];
-  if (data.exchange) lines.unshift(`- **Exchange**: ${data.exchange}`);
   if (data.note) lines.push(`- _${data.note}_`);
   return { unit, lines };
 }
