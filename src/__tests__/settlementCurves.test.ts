@@ -388,6 +388,17 @@ describe("NBP day-ahead price", () => {
     },
   );
 
+  it.each(["day ahead", "day-ahead", "day", "ahead"])(
+    "does not guess NBP from a bare %s",
+    (input) => {
+      expect(resolveCommodityCode(input)).toBeNull();
+    },
+  );
+
+  it("still resolves the first hub named when two are compared", () => {
+    expect(resolveCommodityCode("ttf vs nbp")).toBe("DUTCH_TTF_EUR");
+  });
+
   it("leaves the existing gas names alone", () => {
     expect(resolveCommodityCode("natural gas")).toBe("NATURAL_GAS_USD");
     expect(resolveCommodityCode("uk gas")).toBe("NATURAL_GAS_GBP");

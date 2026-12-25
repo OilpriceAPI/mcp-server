@@ -199,9 +199,8 @@ export const COMMODITY_ALIASES: Record<string, string> = {
   "middle east oil": "DUBAI_CRUDE_USD",
 
   // Natural Gas
-  "nbp day ahead": "NATURAL_GAS_NBP_DAY_AHEAD_GBP",
-  "nbp day-ahead": "NATURAL_GAS_NBP_DAY_AHEAD_GBP",
-  // Before the generic gas names: "nbp gas price" fuzzy-matched Henry Hub.
+  // Hub names before the generic gas names: "nbp gas price" fuzzy-matched Henry Hub.
+  ttf: "DUTCH_TTF_EUR",
   nbp: "NATURAL_GAS_GBP",
   "natural gas": "NATURAL_GAS_USD",
   gas: "NATURAL_GAS_USD",
@@ -213,7 +212,6 @@ export const COMMODITY_ALIASES: Record<string, string> = {
   "uk natural gas": "NATURAL_GAS_GBP",
   "british gas": "NATURAL_GAS_GBP",
   "european gas": "DUTCH_TTF_EUR",
-  ttf: "DUTCH_TTF_EUR",
   "dutch ttf": "DUTCH_TTF_EUR",
   "eu gas": "DUTCH_TTF_EUR",
 
@@ -1347,6 +1345,11 @@ export function resolveCommodityCode(input: string): string | null {
   // onto a different commodity. A refusal is recoverable; a wrong number is not.
   if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(normalized)) {
     return normalized.toUpperCase();
+  }
+
+  // Not an alias: the fuzzy loop would match a bare "day ahead" onto NBP.
+  if (/\bnbp\b/.test(normalized) && /\bday[ -]ahead\b/.test(normalized)) {
+    return "NATURAL_GAS_NBP_DAY_AHEAD_GBP";
   }
 
   // Fuzzy match — natural language only ("brent crude oil price" -> "brent
