@@ -30,7 +30,7 @@ https://mcp.oilpriceapi.com/mcp
 - **Connected account tools (OAuth 2.1 or API key):**
   - `energy_get_latest` — latest price for any exact catalog code returned by `energy_search_catalog`
   - `energy_history` — daily history up to 30 days for any catalog code, with server-computed summary metrics
-  - `energy_futures_curve` — forward curve up to 12 contracts (`brent`, `wti`, `natural-gas`, `gasoil`, `ttf-gas`, `lng-jkm`, `eua-carbon`, `uk-carbon`) with contango/backwardation summary
+  - `energy_futures_curve` — forward curve up to 12 contracts (`brent`, `wti`, `natural-gas`, `gasoil`, `ttf-gas`, `lng-jkm`, `eua-carbon`, `uk-carbon`) with contango/backwardation summary; `nbp-gas` (UK NBP gas, pence per therm) and `irish-power` (Irish SEM baseload, EUR per MWh, thinly traded so a settlement may be an exchange estimate) return daily settlements, with `period` set to `month`, `quarter`, `season` (NBP) or `year`. NBP quarters, seasons and years are derived averages
   - `energy_marine_fuels` — bunker quotes by UN/LOCODE port (for example `NLRTM`, `SGSIN`, `USHOU`, `AEFJR`) and grade (`VLSFO`, `MGO_05S`, `HFO_380`)
   - `energy_drilling` — drilling intelligence by geography (`US`, `Canada`, `international`)
   - `energy_market_brief` — single-request multi-commodity structured + narrative briefing
