@@ -7,6 +7,7 @@ import {
 import { randomBytes, createHmac, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
   OAUTH_ACCESS_PREFIX,
   PluginOAuth,
@@ -26,6 +27,42 @@ import {
 import { createDemoProxyFetch } from "./demoProxyAuth.js";
 
 const KEY_PATTERN = /^[A-Za-z0-9_.-]{16,256}$/;
+const MAX_BATCH_SIZE = 20;
+const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const MCP_CORS_METHODS = "GET, HEAD, POST, DELETE, OPTIONS";
+const MCP_CORS_ALLOW_HEADERS =
+  "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, X-API-Key, X-OPA-Telemetry-Exclude";
+const MCP_CORS_EXPOSE_HEADERS =
+  "Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Per MCP Streamable HTTP (2025-03-26+), notifications (requests with no `id`)
+ * and client JSON-RPC responses (no `method`, carrying `result` or `error`)
+ * are acknowledged with HTTP 202 Accepted and no response body.
+ */
+function isNotificationOrClientResponse(item: unknown): boolean {
+  if (!isPlainObject(item)) return false;
+  if (!("method" in item) && ("result" in item || "error" in item)) {
+    return true;
+  }
+  const hasId = "id" in item && item.id !== undefined;
+  const method = typeof item.method === "string" ? item.method : "";
+  return (
+    !hasId && (method.startsWith("notifications/") || method === "initialized")
+  );
+}
+
+function echoMcpSessionId(req: IncomingMessage, res: ServerResponse) {
+  const raw = req.headers["mcp-session-id"];
+  const sessionId = typeof raw === "string" ? raw.trim() : "";
+  if (sessionId && SESSION_ID_PATTERN.test(sessionId)) {
+    res.setHeader("Mcp-Session-Id", sessionId);
+  }
+}
 
 export class VelocityLimit {
   private buckets = new Map<string, { count: number; end: number }>();
@@ -266,26 +303,31 @@ export function createRemoteServer(options: RemoteOptions) {
   const hashKey = randomBytes(32);
   let active = 0;
 
-  const setCorsHeaders = (req: IncomingMessage, res: ServerResponse) => {
-    const origin = req.headers.origin;
-    if (
+  const isAllowedOrigin = (origin: string | undefined): origin is string =>
+    Boolean(
       origin &&
-      (origin === publicUrl.origin ||
-        (options.allowedOrigins ?? []).includes(origin))
-    ) {
+        (origin === publicUrl.origin ||
+          (options.allowedOrigins ?? []).includes(origin)),
+    );
+
+  const setCorsHeaders = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    allowWildcard = false,
+  ) => {
+    const origin = req.headers.origin;
+    if (isAllowedOrigin(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-API-Key, X-OPA-Telemetry-Exclude",
-      );
-      res.setHeader(
-        "Access-Control-Expose-Headers",
-        "Mcp-Session-Id, WWW-Authenticate",
-      );
-      res.setHeader("Access-Control-Max-Age", "86400");
+    } else if (allowWildcard) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    } else {
+      return;
     }
+    res.setHeader("Access-Control-Allow-Methods", MCP_CORS_METHODS);
+    res.setHeader("Access-Control-Allow-Headers", MCP_CORS_ALLOW_HEADERS);
+    res.setHeader("Access-Control-Expose-Headers", MCP_CORS_EXPOSE_HEADERS);
+    res.setHeader("Access-Control-Max-Age", "86400");
   };
 
   const httpServer = createServer(
@@ -310,11 +352,19 @@ export function createRemoteServer(options: RemoteOptions) {
         edgeReject(421, "host");
         return json(res, 421, { error: "Invalid host" });
       }
+      // CORS preflight on /mcp and /.well-known/* has no side effects and must
+      // answer 204 with CORS headers instead of 403 for arbitrary browser/client
+      // probes while keeping strict Origin enforcement on state-bearing requests.
       if (
-        req.headers.origin &&
-        req.headers.origin !== publicUrl.origin &&
-        !(options.allowedOrigins ?? []).includes(req.headers.origin)
+        req.method === "OPTIONS" &&
+        (req.url === "/mcp" || /^\/\.well-known\//.test(req.url ?? ""))
       ) {
+        setCorsHeaders(req, res, true);
+        echoMcpSessionId(req, res);
+        res.writeHead(204);
+        return res.end();
+      }
+      if (req.headers.origin && !isAllowedOrigin(req.headers.origin)) {
         edgeReject(403, "origin");
         return json(res, 403, { error: "Origin not allowed" });
       }
@@ -322,10 +372,7 @@ export function createRemoteServer(options: RemoteOptions) {
 
       if (
         req.method === "OPTIONS" &&
-        (req.url === "/mcp" ||
-          /^(?:\/.well-known\/|\/register$|\/token$|\/revoke$)/.test(
-            req.url ?? "",
-          ))
+        /^(?:\/register$|\/token$|\/revoke$)/.test(req.url ?? "")
       ) {
         res.writeHead(204);
         return res.end();
@@ -456,8 +503,22 @@ export function createRemoteServer(options: RemoteOptions) {
           return res.end(html);
         }
       }
+      if (req.method === "HEAD") {
+        echoMcpSessionId(req, res);
+        res.writeHead(200, {
+          "Cache-Control": "public, max-age=300",
+          Allow: MCP_CORS_METHODS,
+        });
+        return res.end();
+      }
+      if (req.method === "DELETE") {
+        // Stateless Streamable HTTP server: cleanly acknowledge session teardown.
+        echoMcpSessionId(req, res);
+        res.writeHead(204);
+        return res.end();
+      }
       if (req.method !== "POST") {
-        res.setHeader("Allow", "POST, OPTIONS");
+        res.setHeader("Allow", "POST, DELETE, OPTIONS");
         return json(res, 405, { error: "Use Streamable HTTP POST" });
       }
       // Forwarding headers are untrusted. The edge can add stricter per-client
@@ -576,108 +637,211 @@ export function createRemoteServer(options: RemoteOptions) {
             return json(res, 413, { error: "Request too large" });
           chunks.push(Buffer.from(chunk));
         }
+        const rawText = Buffer.concat(chunks)
+          .toString("utf8")
+          .replace(/^\uFEFF/, "")
+          .trim();
         let body: unknown;
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!rawText) throw new Error("Empty body");
+          body = JSON.parse(rawText);
         } catch {
-          return json(res, 400, { error: "Malformed JSON" });
+          return json(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Malformed JSON" },
+          });
         }
-        if (Array.isArray(body))
-          return json(res, 400, { error: "Batch requests are unsupported" });
+        const isBatch = Array.isArray(body);
+        if (!isBatch && !isPlainObject(body)) {
+          return json(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: {
+              code: -32600,
+              message:
+                "Invalid Request: expected JSON-RPC object or batch array",
+            },
+          });
+        }
+        const items: unknown[] = Array.isArray(body) ? body : [body];
+        if (items.length === 0 || items.length > MAX_BATCH_SIZE) {
+          return json(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: {
+              code: -32600,
+              message:
+                items.length === 0
+                  ? "Invalid Request: JSON-RPC batch array cannot be empty"
+                  : `Invalid Request: JSON-RPC batch exceeds maximum of ${MAX_BATCH_SIZE} messages`,
+            },
+          });
+        }
+
         // Lazy auth: a tool handler can only answer with an HTTP-success tool result,
         // which never starts sign-in. Claude (and other MCP clients) start
         // OAuth only on a transport-level 401 with WWW-Authenticate.
         // https://claude.com/docs/connectors/building/lazy-authentication
-        const call = body as {
-          method?: unknown;
-          params?: { name?: unknown; arguments?: Record<string, unknown> };
-        };
-        if (
-          !key &&
-          options.oauth &&
-          call?.method === "tools/call" &&
-          typeof call.params?.name === "string" &&
-          ACCOUNT_TOOLS.has(call.params.name)
-        ) {
-          options.writeEvent?.({
-            event: "plugin_auth_challenge",
-            tool: call.params.name,
-            population:
-              req.headers["x-opa-telemetry-exclude"] === "1"
-                ? "internal_test"
-                : "unclassified",
-          });
-          const handoffCategory = handoffCategoryForTool(
-            call.params.name,
-            call.params.arguments,
-          );
-          const neededScope = requiresWriteScope(
-            call.params.name,
-            call.params.arguments,
-          )
-            ? "energy:read energy:write"
-            : "energy:read";
-          res.setHeader(
-            "WWW-Authenticate",
-            `Bearer error="invalid_token", error_description="Connect an OilPriceAPI account for this dataset", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="${neededScope}"`,
-          );
-          return json(res, 401, {
-            error: "invalid_token",
-            error_description:
-              "Connect an OilPriceAPI account for this dataset",
-            pricing_url:
-              "https://www.oilpriceapi.com/pricing?utm_source=mcp&utm_medium=hosted_401",
-            signup_url:
-              "https://www.oilpriceapi.com/auth/signup?utm_source=mcp&utm_medium=hosted_401",
-            handoff_url: `${publicUrl.origin}/handoff/${handoffCategory}`,
-          });
+        for (const item of items) {
+          if (!isPlainObject(item)) continue;
+          const call = item as {
+            method?: unknown;
+            params?: { name?: unknown; arguments?: Record<string, unknown> };
+          };
+          if (
+            !key &&
+            options.oauth &&
+            call.method === "tools/call" &&
+            typeof call.params?.name === "string" &&
+            ACCOUNT_TOOLS.has(call.params.name)
+          ) {
+            options.writeEvent?.({
+              event: "plugin_auth_challenge",
+              tool: call.params.name,
+              population:
+                req.headers["x-opa-telemetry-exclude"] === "1"
+                  ? "internal_test"
+                  : "unclassified",
+            });
+            const handoffCategory = handoffCategoryForTool(
+              call.params.name,
+              call.params.arguments,
+            );
+            const neededScope = requiresWriteScope(
+              call.params.name,
+              call.params.arguments,
+            )
+              ? "energy:read energy:write"
+              : "energy:read";
+            res.setHeader(
+              "WWW-Authenticate",
+              `Bearer error="invalid_token", error_description="Connect an OilPriceAPI account for this dataset", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="${neededScope}"`,
+            );
+            return json(res, 401, {
+              error: "invalid_token",
+              error_description:
+                "Connect an OilPriceAPI account for this dataset",
+              pricing_url:
+                "https://www.oilpriceapi.com/pricing?utm_source=mcp&utm_medium=hosted_401",
+              signup_url:
+                "https://www.oilpriceapi.com/auth/signup?utm_source=mcp&utm_medium=hosted_401",
+              handoff_url: `${publicUrl.origin}/handoff/${handoffCategory}`,
+            });
+          }
+
+          // Step-up authorization (RFC 6750 + MCP OAuth 2.1): authenticated
+          // read-only connections calling a write action receive 403 insufficient_scope
+          // so MCP clients prompt the user to approve energy:write.
+          if (
+            key &&
+            options.oauth &&
+            scopes &&
+            call.method === "tools/call" &&
+            typeof call.params?.name === "string" &&
+            requiresWriteScope(call.params.name, call.params.arguments) &&
+            !scopes.includes("energy:write")
+          ) {
+            res.setHeader(
+              "WWW-Authenticate",
+              `Bearer error="insufficient_scope", error_description="Write access is required to create or delete alerts and watches", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="energy:read energy:write"`,
+            );
+            return json(res, 403, {
+              error: "insufficient_scope",
+              error_description:
+                "Write access (energy:write) is required to create or delete alerts and watches.",
+              required_scope: "energy:read energy:write",
+            });
+          }
         }
 
-        // Step-up authorization (RFC 6750 + MCP OAuth 2.1): authenticated
-        // read-only connections calling a write action receive 403 insufficient_scope
-        // so MCP clients prompt the user to approve energy:write.
-        if (
-          key &&
-          options.oauth &&
-          scopes &&
-          call?.method === "tools/call" &&
-          typeof call.params?.name === "string" &&
-          requiresWriteScope(call.params.name, call.params.arguments) &&
-          !scopes.includes("energy:write")
-        ) {
-          res.setHeader(
-            "WWW-Authenticate",
-            `Bearer error="insufficient_scope", error_description="Write access is required to create or delete alerts and watches", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp", scope="energy:read energy:write"`,
-          );
-          return json(res, 403, {
-            error: "insufficient_scope",
-            error_description:
-              "Write access (energy:write) is required to create or delete alerts and watches.",
-            required_scope: "energy:read energy:write",
+        echoMcpSessionId(req, res);
+
+        const buildServer = () =>
+          createEnergyServer({
+            key,
+            scopes,
+            fetchImpl: toolFetch,
+            demoCache: cache,
+            demoCatalogCache,
+            signal: abort.signal,
+            resourceUrl: publicUrl.origin + "/mcp",
+            writeEvent: (event) =>
+              options.writeEvent?.({
+                ...event,
+                population:
+                  req.headers["x-opa-telemetry-exclude"] === "1"
+                    ? "internal_test"
+                    : "unclassified",
+              }),
           });
+
+        if (isBatch) {
+          if (items.every(isNotificationOrClientResponse)) {
+            res.writeHead(202);
+            return res.end();
+          }
+          const protocolVersionHeader =
+            typeof req.headers["mcp-protocol-version"] === "string"
+              ? req.headers["mcp-protocol-version"]
+              : undefined;
+          const responses: unknown[] = [];
+          for (const item of items) {
+            if (abort.signal.aborted) return;
+            if (isNotificationOrClientResponse(item)) continue;
+            if (!isPlainObject(item)) {
+              responses.push({
+                jsonrpc: "2.0",
+                id: null,
+                error: {
+                  code: -32600,
+                  message: "Invalid Request: expected JSON-RPC object",
+                },
+              });
+              continue;
+            }
+            const itemTransport = new WebStandardStreamableHTTPServerTransport({
+              sessionIdGenerator: undefined,
+              enableJsonResponse: true,
+            });
+            const itemServer = buildServer();
+            try {
+              await itemServer.connect(itemTransport);
+              const subHeaders: Record<string, string> = {
+                "Content-Type": "application/json",
+                Accept: "application/json, text/event-stream",
+              };
+              if (protocolVersionHeader) {
+                subHeaders["MCP-Protocol-Version"] = protocolVersionHeader;
+              }
+              const subRes = await itemTransport.handleRequest(
+                new Request(publicUrl.origin + "/mcp", {
+                  method: "POST",
+                  headers: subHeaders,
+                }),
+                { parsedBody: item },
+              );
+              if (subRes.status !== 202) {
+                const parsedItem = await subRes.json().catch(() => null);
+                if (parsedItem !== null) responses.push(parsedItem);
+              }
+            } finally {
+              await itemServer.close();
+            }
+          }
+          if (abort.signal.aborted || res.writableEnded) return;
+          if (responses.length === 0) {
+            res.writeHead(202);
+            return res.end();
+          }
+          return json(res, 200, responses);
         }
 
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
-        server = createEnergyServer({
-          key,
-          scopes,
-          fetchImpl: toolFetch,
-          demoCache: cache,
-          demoCatalogCache,
-          signal: abort.signal,
-          resourceUrl: publicUrl.origin + "/mcp",
-          writeEvent: (event) =>
-            options.writeEvent?.({
-              ...event,
-              population:
-                req.headers["x-opa-telemetry-exclude"] === "1"
-                  ? "internal_test"
-                  : "unclassified",
-            }),
-        });
+        server = buildServer();
         await server.connect(transport);
         await transport.handleRequest(req, res, body);
       } catch {

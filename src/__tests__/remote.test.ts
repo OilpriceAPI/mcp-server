@@ -476,7 +476,7 @@ describe("Streamable HTTP service", () => {
       expect(htmlRes.headers.get("content-type")).toContain("text/html");
       expect(await htmlRes.text()).toContain("https://www.oilpriceapi.com/mcp");
     }));
-  it("rejects malformed, oversized, batch and non-JSON requests", async () =>
+  it("rejects malformed, empty-batch, oversized and non-JSON requests", async () =>
     service(async (base) => {
       const post = (body: string, more = {}) =>
         fetch(base + "/mcp", {
@@ -486,6 +486,12 @@ describe("Streamable HTTP service", () => {
         });
       expect((await post("{")).status).toBe(400);
       expect((await post("[]")).status).toBe(400);
+      const oversizedBatch = Array.from({ length: 21 }, (_, idx) => ({
+        jsonrpc: "2.0",
+        id: idx + 1,
+        method: "ping",
+      }));
+      expect((await post(JSON.stringify(oversizedBatch))).status).toBe(400);
       expect((await post("x".repeat(20_000))).status).toBe(413);
       expect((await post("{}", { "Content-Type": "text/plain" })).status).toBe(
         415,
@@ -494,6 +500,164 @@ describe("Streamable HTTP service", () => {
         (await post("{}", { Authorization: "Bearer invalid" })).status,
       ).toBe(401);
     }));
+
+  it("handles JSON-RPC 2.0 batches, UTF-8 BOM, notifications, HEAD/DELETE, and open CORS preflight on /mcp", async () =>
+    service(
+      async (base) => {
+        // 1. CORS preflight with arbitrary Origin returns 204 + wildcard CORS headers (not 403)
+        const openPreflight = await fetch(base + "/mcp", {
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://conformance-probe.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers":
+              "Content-Type, Accept, Authorization, Mcp-Session-Id",
+          },
+        });
+        expect(openPreflight.status).toBe(204);
+        expect(openPreflight.headers.get("access-control-allow-origin")).toBe(
+          "*",
+        );
+        expect(
+          openPreflight.headers.get("access-control-allow-methods"),
+        ).toContain("POST");
+        expect(
+          openPreflight.headers.get("access-control-allow-methods"),
+        ).toContain("DELETE");
+        expect(
+          openPreflight.headers.get("access-control-allow-headers"),
+        ).toContain("MCP-Protocol-Version");
+        expect(
+          openPreflight.headers.get("access-control-expose-headers"),
+        ).toContain("Mcp-Session-Id");
+
+        // 2. CORS preflight without Origin header also returns 204 + wildcard CORS headers
+        const barePreflight = await fetch(base + "/mcp", { method: "OPTIONS" });
+        expect(barePreflight.status).toBe(204);
+        expect(barePreflight.headers.get("access-control-allow-origin")).toBe(
+          "*",
+        );
+
+        // 3. HEAD /mcp and DELETE /mcp (stateless session teardown)
+        const headRes = await fetch(base + "/mcp", { method: "HEAD" });
+        expect(headRes.status).toBe(200);
+        const delRes = await fetch(base + "/mcp", {
+          method: "DELETE",
+          headers: { "Mcp-Session-Id": "sess-opa-123" },
+        });
+        expect(delRes.status).toBe(204);
+        expect(delRes.headers.get("mcp-session-id")).toBe("sess-opa-123");
+
+        // 4. Single-element JSON-RPC 2.0 batch returns HTTP 200 with a JSON array
+        const singleBatchRes = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "Mcp-Session-Id": "sess-batch-1",
+          },
+          body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }]),
+        });
+        expect(singleBatchRes.status).toBe(200);
+        expect(singleBatchRes.headers.get("mcp-session-id")).toBe(
+          "sess-batch-1",
+        );
+        const singleBatchBody = await singleBatchRes.json();
+        expect(Array.isArray(singleBatchBody)).toBe(true);
+        expect(singleBatchBody).toEqual([
+          { jsonrpc: "2.0", id: 1, result: {} },
+        ]);
+
+        // 5. Multi-item batch with initialize + notification + tools/list
+        const multiBatchRes = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify([
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: {
+                protocolVersion: "2025-03-26",
+                capabilities: {},
+                clientInfo: { name: "batch-client", version: "1.0" },
+              },
+            },
+            { jsonrpc: "2.0", method: "notifications/initialized" },
+            { jsonrpc: "2.0", id: 2, method: "tools/list" },
+          ]),
+        });
+        expect(multiBatchRes.status).toBe(200);
+        const multiBatchBody = (await multiBatchRes.json()) as Array<{
+          id: number;
+          result: Record<string, unknown>;
+        }>;
+        expect(Array.isArray(multiBatchBody)).toBe(true);
+        expect(multiBatchBody).toHaveLength(2);
+        expect(multiBatchBody[0].id).toBe(1);
+        expect(multiBatchBody[0].result).toHaveProperty("serverInfo");
+        expect(multiBatchBody[1].id).toBe(2);
+        expect(Array.isArray(multiBatchBody[1].result.tools)).toBe(true);
+
+        // 6. Notification-only batch returns 202 Accepted with empty body
+        const notifRes = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify([
+            { jsonrpc: "2.0", method: "notifications/initialized" },
+          ]),
+        });
+        expect(notifRes.status).toBe(202);
+        expect(await notifRes.text()).toBe("");
+
+        // 7. UTF-8 BOM prefixed JSON succeeds
+        const bomRes = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: "\uFEFF" + JSON.stringify([{ jsonrpc: "2.0", id: 9, method: "ping" }]),
+        });
+        expect(bomRes.status).toBe(200);
+        expect(await bomRes.json()).toEqual([
+          { jsonrpc: "2.0", id: 9, result: {} },
+        ]);
+
+        // 8. Batch containing anonymous account tool still returns 401 lazy-auth challenge
+        const batchAuthRes = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify([
+            { jsonrpc: "2.0", id: 1, method: "ping" },
+            {
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: {
+                name: "energy_history",
+                arguments: { benchmark: "BRENT_CRUDE_USD", days: 7 },
+              },
+            },
+          ]),
+        });
+        expect(batchAuthRes.status).toBe(401);
+        expect(batchAuthRes.headers.get("www-authenticate")).toContain(
+          "oauth-protected-resource/mcp",
+        );
+      },
+      undefined,
+      true,
+    ));
   it("enforces 429 regardless of spoofed forwarding headers", async () =>
     service(async (base) => {
       const post = () =>
