@@ -37,6 +37,32 @@ export const OAUTH_ACCESS_PREFIX = "opa_oa_";
 export const SUPPORTED_SCOPES = ["energy:read", "energy:write"] as const;
 export type SupportedScope = (typeof SUPPORTED_SCOPES)[number];
 
+export const API_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+} as const;
+
+export const PUBLIC_METADATA_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Accept, Authorization, MCP-Protocol-Version",
+} as const;
+
+export function buildProtectedResourceMetadata(origin: string) {
+  const normalizedOrigin = new URL(origin).origin;
+  return {
+    resource: `${normalizedOrigin}/mcp`,
+    authorization_servers: [`${normalizedOrigin}/`],
+    bearer_methods_supported: ["header"],
+    scopes_supported: [...SUPPORTED_SCOPES],
+    resource_name: "OilPriceAPI",
+    resource_documentation: "https://docs.oilpriceapi.com",
+  };
+}
+
 const opaque = () => randomBytes(32).toString("base64url");
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("base64url");
@@ -818,6 +844,42 @@ export class PluginOAuth implements OAuthServerProvider {
 export function createOAuthApp(provider: PluginOAuth) {
   const app = express();
   app.disable("x-powered-by");
+  app.use("/.well-known", (_req, res, next) => {
+    for (const [header, value] of Object.entries(API_SECURITY_HEADERS)) {
+      res.setHeader(header, value);
+    }
+    for (const [header, value] of Object.entries(
+      PUBLIC_METADATA_CORS_HEADERS,
+    )) {
+      res.setHeader(header, value);
+    }
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    next();
+  });
+  const protectedResourceMetadata = buildProtectedResourceMetadata(
+    provider.origin,
+  );
+  for (const route of [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+  ]) {
+    app
+      .route(route)
+      .get((_req, res) => {
+        res.status(200).json(protectedResourceMetadata);
+      })
+      .options((_req, res) => {
+        res.status(204).end();
+      })
+      .all((_req, res) => {
+        res.setHeader("Allow", "GET, HEAD, OPTIONS");
+        res.status(405).json({
+          error: "method_not_allowed",
+          error_description:
+            "Use GET or HEAD to read OAuth protected resource metadata",
+        });
+      });
+  }
   // Connected-peer limits are intentional. Caller forwarding headers never
   // become trusted client identities; the native service also caps OAuth globally.
   const rateLimit = { validate: { xForwardedForHeader: false } };
