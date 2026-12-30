@@ -9,9 +9,12 @@ import { pathToFileURL } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
+  API_SECURITY_HEADERS,
   OAUTH_ACCESS_PREFIX,
+  PUBLIC_METADATA_CORS_HEADERS,
   PluginOAuth,
   SUPPORTED_SCOPES,
+  buildProtectedResourceMetadata,
   createOAuthApp,
 } from "./pluginOAuth.js";
 import { oauthPersistenceFromEnv } from "./oauthStore.js";
@@ -157,13 +160,15 @@ function json(
   status: number,
   body: unknown,
   extraHeaders: Record<string, string> = {},
+  headOnly = false,
 ) {
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
+    ...API_SECURITY_HEADERS,
     ...extraHeaders,
   });
-  res.end(JSON.stringify(body));
+  res.end(headOnly ? undefined : JSON.stringify(body));
 }
 
 function buildServerCard(origin: string) {
@@ -333,8 +338,20 @@ export function createRemoteServer(options: RemoteOptions) {
   const httpServer = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       res.setHeader("X-Content-Type-Options", "nosniff");
-      if (req.method === "GET" && req.url === "/health")
-        return json(res, 200, { status: "ok", version: PLUGIN_VERSION });
+      res.setHeader("X-Frame-Options", "DENY");
+      const pathname = (req.url ?? "/").split("?")[0];
+      if (
+        (req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/health"
+      ) {
+        return json(
+          res,
+          200,
+          { status: "ok", version: PLUGIN_VERSION },
+          {},
+          req.method === "HEAD",
+        );
+      }
       // Platform connectors call us server-to-server, so an edge rejection
       // is invisible to us unless it is logged.
       const edgeReject = (status: number, reason: string) => {
@@ -357,18 +374,90 @@ export function createRemoteServer(options: RemoteOptions) {
       // probes while keeping strict Origin enforcement on state-bearing requests.
       if (
         req.method === "OPTIONS" &&
-        (req.url === "/mcp" || /^\/\.well-known\//.test(req.url ?? ""))
+        (pathname === "/mcp" || pathname.startsWith("/.well-known/"))
       ) {
         setCorsHeaders(req, res, true);
         echoMcpSessionId(req, res);
         res.writeHead(204);
         return res.end();
       }
-      if (req.headers.origin && !isAllowedOrigin(req.headers.origin)) {
+      // Public, unauthenticated read-only discovery metadata (RFC 9728 + MCP
+      // discovery) must remain accessible cross-origin from any MCP client.
+      if (
+        pathname === "/.well-known/oauth-protected-resource" ||
+        pathname === "/.well-known/oauth-protected-resource/mcp"
+      ) {
+        if (req.method === "GET" || req.method === "HEAD") {
+          return json(
+            res,
+            200,
+            buildProtectedResourceMetadata(publicUrl.origin),
+            {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "public, max-age=3600",
+              ...PUBLIC_METADATA_CORS_HEADERS,
+            },
+            req.method === "HEAD",
+          );
+        }
+        if (req.headers.origin && !isAllowedOrigin(req.headers.origin)) {
+          edgeReject(403, "origin");
+          return json(res, 403, { error: "Origin not allowed" });
+        }
+        res.setHeader("Allow", "GET, HEAD, OPTIONS");
+        return json(res, 405, {
+          error: "method_not_allowed",
+          error_description:
+            "Use GET or HEAD to read OAuth protected resource metadata",
+        });
+      }
+      if (
+        (req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/.well-known/mcp/server-card.json"
+      ) {
+        return json(
+          res,
+          200,
+          buildServerCard(publicUrl.origin),
+          {
+            "Content-Type": "application/mcp-server-card+json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+            ...PUBLIC_METADATA_CORS_HEADERS,
+          },
+          req.method === "HEAD",
+        );
+      }
+      if (
+        (req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/.well-known/mcp.json"
+      ) {
+        return json(
+          res,
+          200,
+          buildMcpManifest(publicUrl.origin),
+          {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+            ...PUBLIC_METADATA_CORS_HEADERS,
+          },
+          req.method === "HEAD",
+        );
+      }
+
+      const isPublicOAuthMetadataGet =
+        (req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/.well-known/oauth-authorization-server";
+      if (
+        req.headers.origin &&
+        !isAllowedOrigin(req.headers.origin) &&
+        !isPublicOAuthMetadataGet
+      ) {
         edgeReject(403, "origin");
         return json(res, 403, { error: "Origin not allowed" });
       }
-      setCorsHeaders(req, res);
+      if (!isPublicOAuthMetadataGet) {
+        setCorsHeaders(req, res);
+      }
 
       if (
         req.method === "OPTIONS" &&
@@ -376,23 +465,6 @@ export function createRemoteServer(options: RemoteOptions) {
       ) {
         res.writeHead(204);
         return res.end();
-      }
-
-      if (
-        req.method === "GET" &&
-        req.url === "/.well-known/mcp/server-card.json"
-      ) {
-        return json(res, 200, buildServerCard(publicUrl.origin), {
-          "Content-Type": "application/mcp-server-card+json; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-        });
-      }
-
-      if (req.method === "GET" && req.url === "/.well-known/mcp.json") {
-        return json(res, 200, buildMcpManifest(publicUrl.origin), {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-        });
       }
 
       if (
@@ -406,6 +478,7 @@ export function createRemoteServer(options: RemoteOptions) {
         res.writeHead(200, {
           "Content-Type": "text/plain",
           "Cache-Control": "no-store",
+          ...API_SECURITY_HEADERS,
         });
         return res.end(options.challenge);
       }
@@ -500,6 +573,11 @@ export function createRemoteServer(options: RemoteOptions) {
           res.setHeader("Content-Type", "text/html; charset=utf-8");
           res.setHeader("Cache-Control", "public, max-age=300");
           res.setHeader("Vary", "Accept");
+          res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+          res.setHeader(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+          );
           return res.end(html);
         }
       }
@@ -841,6 +919,11 @@ export function createRemoteServer(options: RemoteOptions) {
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
+        res.setHeader("Referrer-Policy", API_SECURITY_HEADERS["Referrer-Policy"]);
+        res.setHeader(
+          "Content-Security-Policy",
+          API_SECURITY_HEADERS["Content-Security-Policy"],
+        );
         server = buildServer();
         await server.connect(transport);
         await transport.handleRequest(req, res, body);
