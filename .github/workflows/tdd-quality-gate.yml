@@ -1,0 +1,395 @@
+name: TDD & Quality Gate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  tdd-quality-gate:
+    name: TDD & Quality Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run TDD, anti-theater, and CI integrity gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            if ! git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+              git fetch --no-tags --depth=0 origin "$BASE_REF"
+            fi
+          fi
+          python3 - <<'PYEOF'
+          from __future__ import annotations
+
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          PROD_DIRS = frozenset({
+              "src", "app", "lib", "worker", "workers", "api", "functions", "pages",
+          })
+          CODE_EXTENSIONS = frozenset({
+              ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rb", ".go", ".php",
+          })
+          TEST_CODE_EXTENSIONS = CODE_EXTENSIONS | frozenset({".sh"})
+          EXCLUDED_PATH_SEGMENTS = frozenset({
+              ".git", "node_modules", "vendor", "dist", "build", ".next", "out",
+              "coverage", ".venv", "venv", "__pycache__", "tmp", "generated",
+              "__generated__", "migrations", "fixtures", "__fixtures__", "mocks", "__mocks__",
+          })
+          TEST_DIR_SEGMENTS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
+
+          SKIP_ONLY_PATTERNS = (
+              (".skip(", re.compile(r"\.skip\s*\(")),
+              (".only(", re.compile(r"\.only\s*\(")),
+              ("xit(", re.compile(r"\bxit\s*\(")),
+              ("xdescribe(", re.compile(r"\bxdescribe\s*\(")),
+              ("xtest(", re.compile(r"\bxtest\s*\(")),
+              ("fit(", re.compile(r"\bfit\s*\(")),
+              ("fdescribe(", re.compile(r"\bfdescribe\s*\(")),
+              ("test.fixme(", re.compile(r"\btest\.fixme\s*\(")),
+              ("pytest.skip(", re.compile(r"\bpytest\.skip\s*\(")),
+              ("@pytest.mark.skip", re.compile(r"@pytest\.mark\.skip\b")),
+              ("@unittest.skip", re.compile(r"@unittest\.skip\b")),
+              ("markTestSkipped(", re.compile(r"\bmarkTestSkipped\s*\(")),
+          )
+          ISSUE_REF_RE = re.compile(r"#\d+")
+          TDD_EXEMPT_RE = re.compile(r"(?im)^\s*TDD-EXEMPT:\s*(.+?)\s*$")
+
+          ASSERTION_PATTERNS = (
+              re.compile(r"\bexpect\s*[\(\{]"),
+              re.compile(r"\bassert\s*\("),
+              re.compile(r"\bassert\s+[^=\s]"),
+              re.compile(r"\bassert\.\w+"),
+              re.compile(r"\bassert[A-Z_]\w*\s*\("),
+              re.compile(r"\brefute[A-Z_]\w*\s*\("),
+              re.compile(r"\bassert_\w+"),
+              re.compile(r"\brefute_\w+"),
+              re.compile(r"\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\("),
+              re.compile(r"\b(?:require|assert)\.[A-Z]\w*\s*\("),
+              re.compile(r"\$this->assert\w*\s*\("),
+              re.compile(r"\bAssert::\w+\s*\("),
+              re.compile(r"\bshould\s+"),
+          )
+          SOURCE_READ_PATTERNS = (
+              re.compile(r"\breadFileSync\s*\("),
+              re.compile(r"\bfs\.promises\.readFile\s*\("),
+              re.compile(r"\breadFile\s*\("),
+              re.compile(r"\bFile\.read\s*\("),
+              re.compile(r"\bFile\.readlines\s*\("),
+              re.compile(r"\bPath\([^)]*\)\.read_text\s*\("),
+              re.compile(r"\bopen\s*\([^)]*['\"][^'\"]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rb|go|php)['\"]"),
+          )
+          BEHAVIORAL_IMPORT_PATTERNS = (
+              re.compile(r"""(?:from\s+|import\s+|require\s*\(\s*)['"](?:\.\.?/|@/|~/|src/|app/|lib/|worker/|workers/|api/|functions/|pages/)"""),
+              re.compile(r"^\s*(?:from|import)\s+(?:src|app|lib|api|worker|workers|functions|pages)\b", re.MULTILINE),
+              re.compile(r"^\s*from\s+\.", re.MULTILINE),
+              re.compile(r"\brequire_relative\b"),
+              re.compile(r"^\s*use\s+App\\", re.MULTILINE),
+          )
+          BEHAVIORAL_RUNTIME_PATTERNS = (
+              re.compile(r"\b(?:fetch|supertest|TestClient|createServer|createExecutionContext)\s*\("),
+              re.compile(r"\b(?:SELF|worker|app|client|request|agent)\.(?:fetch|request|get|post|put|patch|delete)\s*\("),
+              re.compile(r"\bpage\.(?:goto|locator|getByRole|getByText|click|fill)\s*\("),
+              re.compile(r"^\s*(?:get|post|put|patch|delete|visit)\s+['\"/]", re.MULTILINE),
+              re.compile(r"\bdescribed_class\b"),
+              re.compile(r"\b(?:render|mount|renderToString|renderToStaticMarkup|fireEvent|userEvent|JSDOM)\b"),
+              re.compile(r"\b(?:screen|document|window|container)\.(?:getBy|queryBy|findBy|querySelector|createElement|dispatchEvent)"),
+              re.compile(r"\b(?:subprocess\.run|subprocess\.check_output|subprocess\.Popen|execFileSync|spawnSync|execSync)\s*\("),
+          )
+          STATIC_POLICY_TAG_RE = re.compile(r"static-policy-test", re.IGNORECASE)
+
+          DISABLE_SIMPLECOV_RE = re.compile(
+              r"\b" + "DISABLE_" + "SIMPLECOV" + r"\s*(?:=|:)\s*['\"]?(?:1|true)['\"]?",
+              re.IGNORECASE,
+          )
+          CONTINUE_ON_ERROR_RE = re.compile(
+              r"^\s*" + "continue-on-" + "error" + r"\s*:\s*true\b",
+              re.IGNORECASE,
+          )
+          IGNORE_CONTRACT_RE = re.compile(
+              r"--ignore" + r"(?:=|\s+)['\"]?tests/contract\b",
+              re.IGNORECASE,
+          )
+          TEST_OR_COVERAGE_STEP_RE = re.compile(
+              r"\b(?:test|tests|spec|specs|vitest|jest|pytest|unittest|rspec|minitest|"
+              r"phpunit|playwright|cypress|coverage|simplecov|istanbul|c8|nyc|tdd|gate|"
+              r"typecheck|lint|check|verify|build)\b",
+              re.IGNORECASE,
+          )
+          HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+          def norm(path: str) -> str:
+              p = path.replace("\\", "/")
+              while p.startswith("./"):
+                  p = p[2:]
+              return p.lstrip("/")
+
+
+          def is_workflow_file(relpath: str) -> bool:
+              return bool(re.match(r"^\.github/workflows/[^/]+\.ya?ml$", norm(relpath)))
+
+
+          def is_test_file(relpath: str) -> bool:
+              p = norm(relpath)
+              parts = p.split("/")
+              if any(seg in EXCLUDED_PATH_SEGMENTS for seg in parts[:-1]):
+                  return False
+              name = parts[-1]
+              lower = name.lower()
+              suffix = Path(name).suffix.lower()
+              if suffix not in TEST_CODE_EXTENSIONS or lower.endswith((".d.ts", ".d.mts", ".d.cts")):
+                  return False
+              stem = name[:-len(suffix)]
+              if (
+                  re.search(r"\.(?:test|spec)$", stem, re.IGNORECASE)
+                  or re.search(r"_(?:test|spec)$", stem, re.IGNORECASE)
+                  or re.match(r"^test_", stem, re.IGNORECASE)
+                  or re.search(r"Test$", stem)
+              ):
+                  return True
+              if "__tests__" in parts[:-1]:
+                  if not re.match(r"^(?:setup|helper|helpers|fixture|fixtures|mock|mocks)\b", stem, re.IGNORECASE):
+                      return True
+              return False
+
+
+          def is_prod_source_file(relpath: str) -> bool:
+              p = norm(relpath)
+              parts = p.split("/")
+              name = parts[-1]
+              lower = name.lower()
+              if is_test_file(p) or lower.endswith((".d.ts", ".d.mts", ".d.cts")):
+                  return False
+              if Path(name).suffix.lower() not in CODE_EXTENSIONS:
+                  return False
+              if any(seg in EXCLUDED_PATH_SEGMENTS or seg in TEST_DIR_SEGMENTS for seg in parts[:-1]):
+                  return False
+              if re.search(r"(?:^|/)(?:db/migrate|prisma/migrations|drizzle|alembic/versions)/", p):
+                  return False
+              if re.search(r"\.(?:generated|gen)\.[^.]+$|\.pb\.go$|_pb2\.py$", lower):
+                  return False
+              return any(seg in PROD_DIRS for seg in parts[:-1])
+
+
+          def is_comment_only(line: str) -> bool:
+              s = line.strip()
+              return not s or s.startswith(("//", "#", "/*", "*", "*/", "<!--"))
+
+
+          def strip_comments(text: str) -> str:
+              return "\n".join(line for line in text.splitlines() if not is_comment_only(line))
+
+
+          def run_git(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+              proc = subprocess.run(["git", *args], capture_output=True, text=True)
+              if check and proc.returncode != 0:
+                  raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+              return proc
+
+
+          def extract_yaml_step_context(all_lines: list[str], line_no: int) -> str:
+              if not all_lines or line_no < 1 or line_no > len(all_lines):
+                  return ""
+              idx = line_no - 1
+              target = all_lines[idx]
+              target_indent = len(target) - len(target.lstrip(" "))
+              start = idx
+              for i in range(idx, -1, -1):
+                  s = all_lines[i].lstrip(" ")
+                  if not s or s.startswith("#"):
+                      continue
+                  indent = len(all_lines[i]) - len(s)
+                  if s.startswith("- ") and indent <= target_indent:
+                      start = i
+                      break
+                  if indent < target_indent and s.endswith(":"):
+                      start = i
+                      break
+              start_indent = len(all_lines[start]) - len(all_lines[start].lstrip(" "))
+              end = min(len(all_lines), idx + 25)
+              for i in range(idx + 1, min(len(all_lines), idx + 40)):
+                  s = all_lines[i].lstrip(" ")
+                  if not s or s.startswith("#"):
+                      continue
+                  indent = len(all_lines[i]) - len(s)
+                  if indent <= start_indent and (s.startswith("- ") or s.endswith(":")):
+                      end = i
+                      break
+              return "\n".join(all_lines[start:end])
+
+
+          def check_workflow_integrity(relpath: str, content: str, lines: list[tuple[int, str]]) -> list[str]:
+              errs: list[str] = []
+              all_lines = content.splitlines()
+              for line_no, line in lines:
+                  if is_comment_only(line):
+                      continue
+                  if DISABLE_SIMPLECOV_RE.search(line):
+                      errs.append(f"[ci-integrity-disable-simplecov] {relpath}:{line_no}: disables SimpleCov coverage.")
+                  if IGNORE_CONTRACT_RE.search(line):
+                      errs.append(f"[ci-integrity-ignore-contract] {relpath}:{line_no}: ignores contract tests.")
+                  if CONTINUE_ON_ERROR_RE.search(line):
+                      ctx = extract_yaml_step_context(all_lines, line_no)
+                      if not ctx or TEST_OR_COVERAGE_STEP_RE.search(ctx):
+                          errs.append(f"[ci-integrity-continue-on-error] {relpath}:{line_no}: sets continue-on-error on test/coverage/check step.")
+              return errs
+
+
+          def check_test_anti_theater(relpath: str, status: str, content: str, added: list[tuple[int, str]]) -> list[str]:
+              errs: list[str] = []
+              all_lines = content.splitlines()
+              for line_no, line in added:
+                  if is_comment_only(line):
+                      continue
+                  prev = all_lines[line_no - 2] if line_no >= 2 and line_no - 2 < len(all_lines) else ""
+                  ctx = f"{prev}\n{line}"
+                  for label, pat in SKIP_ONLY_PATTERNS:
+                      if pat.search(line):
+                          if not ISSUE_REF_RE.search(ctx):
+                              errs.append(f"[anti-theater-skip-only] {relpath}:{line_no}: unjustified `{label}` without `#<issue>`.")
+                          break
+              if status == "A":
+                  code = strip_comments(content)
+                  if not any(p.search(code) for p in ASSERTION_PATTERNS):
+                      errs.append(f"[anti-theater-zero-assertions] {relpath}:1: newly added test file has 0 assertions.")
+                  if not STATIC_POLICY_TAG_RE.search(content):
+                      if any(p.search(code) for p in SOURCE_READ_PATTERNS):
+                          has_beh = any(p.search(code) for p in BEHAVIORAL_IMPORT_PATTERNS) or any(
+                              p.search(code) for p in BEHAVIORAL_RUNTIME_PATTERNS
+                          )
+                          if not has_beh:
+                              errs.append(
+                                  f"[anti-theater-source-grep] {relpath}:1: reads source files directly with 0 behavioral imports/calls "
+                                  "(add behavioral test or tag `// static-policy-test`)."
+                              )
+              return errs
+
+
+          def run_push_mode() -> int:
+              repo = Path(".").resolve()
+              test_count = 0
+              wf_files: list[str] = []
+              for root, dirs, filenames in os.walk(repo):
+                  dirs[:] = [d for d in dirs if d not in EXCLUDED_PATH_SEGMENTS]
+                  for fname in filenames:
+                      rel = norm(str((Path(root) / fname).relative_to(repo)))
+                      if is_test_file(rel):
+                          test_count += 1
+                      if is_workflow_file(rel):
+                          wf_files.append(rel)
+
+              errs: list[str] = []
+              if test_count == 0:
+                  errs.append("[push-missing-tests] .:1: repository has 0 test files.")
+              for rel in sorted(wf_files):
+                  text = (repo / rel).read_text(encoding="utf-8", errors="replace")
+                  lines = [(i + 1, l) for i, l in enumerate(text.splitlines())]
+                  errs.extend(check_workflow_integrity(rel, text, lines))
+
+              if errs:
+                  print(f"[FAIL] TDD & Quality Gate (push-check: tests={test_count}, workflows={len(wf_files)})")
+                  for e in errs:
+                      print(f"  - {e}")
+                  return 1
+              print(f"[PASS] TDD & Quality Gate (push-check: tests={test_count}, workflows={len(wf_files)})")
+              return 0
+
+
+          def run_pr_mode(base_ref: str) -> int:
+              base = f"origin/{base_ref}"
+              mb_proc = run_git(["merge-base", base, "HEAD"], check=False)
+              merge_base = mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base
+
+              diff = run_git(["diff", "--name-status", "-M", "--diff-filter=ACMR", merge_base, "HEAD"])
+              changed: list[tuple[str, str]] = []
+              for raw in diff.stdout.splitlines():
+                  if not raw.strip():
+                      continue
+                  parts = raw.split("\t")
+                  changed.append((parts[0][0], norm(parts[-1])))
+
+              prod_files = [p for _, p in changed if is_prod_source_file(p)]
+              test_files = [(s, p) for s, p in changed if is_test_file(p)]
+              wf_files = [(s, p) for s, p in changed if is_workflow_file(p)]
+
+              errs: list[str] = []
+              notes: list[str] = []
+
+              if prod_files and not test_files:
+                  log_text = run_git(["log", "--format=%B", f"{merge_base}..HEAD"], check=False).stdout
+                  sources = [os.environ.get("PR_TITLE", ""), os.environ.get("PR_BODY", ""), log_text]
+                  exempt = None
+                  for src in sources:
+                      m = TDD_EXEMPT_RE.search(src or "")
+                      if m and len(m.group(1).strip()) >= 5:
+                          exempt = m.group(1).strip()
+                          break
+                  if exempt:
+                      notes.append(f"TDD-EXEMPT honored: {exempt}")
+                  else:
+                      sample = ", ".join(prod_files[:5]) + (" ..." if len(prod_files) > 5 else "")
+                      errs.append(
+                          f"[tdd-test-paired-source] {prod_files[0]}:1: {len(prod_files)} prod file(s) changed "
+                          f"with 0 test files ({sample}). Add behavioral tests or `TDD-EXEMPT: <reason>`."
+                      )
+
+              def get_added(relpath: str, status: str, content: str) -> list[tuple[int, str]]:
+                  if status == "A":
+                      return [(i + 1, l) for i, l in enumerate(content.splitlines())]
+                  d = run_git(["diff", "-U0", merge_base, "HEAD", "--", relpath], check=False)
+                  out: list[tuple[int, str]] = []
+                  cur = 0
+                  for l in d.stdout.splitlines():
+                      m = HUNK_HEADER_RE.match(l)
+                      if m:
+                          cur = int(m.group(1))
+                          continue
+                      if l.startswith(("+++", "---")):
+                          continue
+                      if l.startswith("+"):
+                          out.append((cur, l[1:]))
+                          cur += 1
+                  return out
+
+              for status, relpath in test_files:
+                  content = run_git(["show", f"HEAD:{relpath}"], check=False).stdout
+                  errs.extend(check_test_anti_theater(relpath, status, content, get_added(relpath, status, content)))
+
+              for status, relpath in wf_files:
+                  content = run_git(["show", f"HEAD:{relpath}"], check=False).stdout
+                  errs.extend(check_workflow_integrity(relpath, content, get_added(relpath, status, content)))
+
+              tag = "PASS" if not errs else "FAIL"
+              print(f"[{tag}] TDD & Quality Gate (base={base}, prod={len(prod_files)}, tests={len(test_files)}, workflows={len(wf_files)})")
+              for n in notes:
+                  print(f"  NOTE: {n}")
+              for e in errs:
+                  print(f"  - {e}")
+              return 0 if not errs else 1
+
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          base_ref = os.environ.get("BASE_REF", "")
+          if event_name == "pull_request" and base_ref:
+              raise SystemExit(run_pr_mode(base_ref))
+          raise SystemExit(run_push_mode())
+          PYEOF
