@@ -1442,6 +1442,22 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/rig-counts/world",
+      "family": "drilling",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published monthly OPEC MOMR world rig count endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/rig-counts/world/editions",
+      "family": "drilling",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published monthly OPEC MOMR world rig count editions endpoint; deferred pending measured MCP demand."
+    },
+    {
       "operation": "GET /v1/sample",
       "family": "demo",
       "status": "not_exposed",
@@ -2000,7 +2016,7 @@
     {
       "ledgerVersion": 18,
       "date": "2026-12-30",
-      "summary": "Expose the UK NBP gas and Irish power settlement curves and per-contract settlement history (GET /v1/futures/nbp-gas, /v1/futures/irish-power and their /historical routes) in futures-expanded."
+      "summary": "Expose the UK NBP gas and Irish power settlement curves and per-contract settlement history (GET /v1/futures/nbp-gas, /v1/futures/irish-power and their /historical routes) in futures-expanded; record newly published GET /v1/rig-counts/world and GET /v1/rig-counts/world/editions as deferred in drilling."
     }
   ]
 }
