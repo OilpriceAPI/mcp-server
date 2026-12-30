@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { OAuthProtectedResourceMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { createRemoteServer, VelocityLimit } from "../remote.js";
 async function service(
   test: (base: string) => Promise<void>,
@@ -1051,6 +1052,256 @@ describe("Streamable HTTP service", () => {
         'error="insufficient_scope"',
       );
       expect(stepUp.headers.get("www-authenticate")).toContain("energy:write");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("serves RFC 9728 OAuth protected resource metadata at root and /mcp with CORS, Cache-Control, and security headers", async () =>
+    service(
+      async (base) => {
+        const origin = base.replace("http:", "https:");
+        const expectedBody = {
+          resource: `${origin}/mcp`,
+          authorization_servers: [`${origin}/`],
+          bearer_methods_supported: ["header"],
+          scopes_supported: ["energy:read", "energy:write"],
+          resource_name: "OilPriceAPI",
+          resource_documentation: "https://docs.oilpriceapi.com",
+        };
+
+        for (const path of [
+          "/.well-known/oauth-protected-resource",
+          "/.well-known/oauth-protected-resource/mcp",
+          "/.well-known/oauth-protected-resource?cb=1",
+        ]) {
+          const res = await fetch(base + path, {
+            headers: { Origin: "https://unlisted-mcp-client.example" },
+          });
+          expect(res.status).toBe(200);
+          expect(res.headers.get("content-type")).toContain("application/json");
+          expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+          expect(res.headers.get("access-control-allow-origin")).toBe("*");
+          expect(res.headers.get("access-control-allow-methods")).toContain(
+            "GET",
+          );
+          expect(res.headers.get("access-control-allow-methods")).toContain(
+            "HEAD",
+          );
+          expect(res.headers.get("access-control-allow-headers")).toContain(
+            "Authorization",
+          );
+          expect(res.headers.get("access-control-allow-headers")).toContain(
+            "MCP-Protocol-Version",
+          );
+          expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+          expect(res.headers.get("x-frame-options")).toBe("DENY");
+          expect(res.headers.get("referrer-policy")).toBe(
+            "strict-origin-when-cross-origin",
+          );
+          expect(res.headers.get("content-security-policy")).toBe(
+            "default-src 'none'; frame-ancestors 'none'",
+          );
+
+          const body = await res.json();
+          expect(body).toEqual(expectedBody);
+          expect(OAuthProtectedResourceMetadataSchema.parse(body)).toMatchObject(
+            expectedBody,
+          );
+
+          const headRes = await fetch(base + path, { method: "HEAD" });
+          expect(headRes.status).toBe(200);
+          expect(headRes.headers.get("access-control-allow-origin")).toBe("*");
+          expect(headRes.headers.get("x-frame-options")).toBe("DENY");
+          expect(await headRes.text()).toBe("");
+        }
+
+        // CORS preflight succeeds with 204
+        const preflight = await fetch(
+          base + "/.well-known/oauth-protected-resource",
+          {
+            method: "OPTIONS",
+            headers: {
+              Origin: "https://unlisted-mcp-client.example",
+              "Access-Control-Request-Method": "GET",
+            },
+          },
+        );
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+
+        // Negative / 4xx paths: method not allowed, disallowed origin on mutation, invalid host
+        const postRes = await fetch(
+          base + "/.well-known/oauth-protected-resource",
+          { method: "POST" },
+        );
+        expect(postRes.status).toBe(405);
+        expect(postRes.headers.get("allow")).toBe("GET, HEAD, OPTIONS");
+        expect(postRes.headers.get("x-frame-options")).toBe("DENY");
+        expect(await postRes.json()).toMatchObject({
+          error: "method_not_allowed",
+        });
+
+        const badOriginPost = await fetch(
+          base + "/.well-known/oauth-protected-resource",
+          {
+            method: "POST",
+            headers: { Origin: "https://attacker.invalid" },
+          },
+        );
+        expect(badOriginPost.status).toBe(403);
+
+        const badHost = await new Promise<number>((resolve) =>
+          request(
+            base + "/.well-known/oauth-protected-resource",
+            { headers: { Host: "evil.example" } },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode!);
+            },
+          ).end(),
+        );
+        expect(badHost).toBe(421);
+
+        // RFC 8414 authorization server metadata also allows cross-origin GET and carries security + cache headers
+        const authServerRes = await fetch(
+          base + "/.well-known/oauth-authorization-server",
+          { headers: { Origin: "https://unlisted-mcp-client.example" } },
+        );
+        expect(authServerRes.status).toBe(200);
+        expect(authServerRes.headers.get("access-control-allow-origin")).toBe(
+          "*",
+        );
+        expect(authServerRes.headers.get("cache-control")).toBe(
+          "public, max-age=3600",
+        );
+        expect(authServerRes.headers.get("x-content-type-options")).toBe(
+          "nosniff",
+        );
+        expect(authServerRes.headers.get("x-frame-options")).toBe("DENY");
+        expect(authServerRes.headers.get("referrer-policy")).toBe(
+          "strict-origin-when-cross-origin",
+        );
+        expect(authServerRes.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; frame-ancestors 'none'",
+        );
+        expect((await authServerRes.json()).issuer).toBe(`${origin}/`);
+      },
+      undefined,
+      true,
+    ));
+
+  it("sets security headers on /health and JSON metadata endpoints without breaking CORS or MCP Streamable HTTP", async () => {
+    const probe = createProbeServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const server = createRemoteServer({
+      publicUrl: `https://127.0.0.1:${port}`,
+      allowedOrigins: ["https://claude.ai"],
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(port, "127.0.0.1", resolve),
+    );
+    try {
+      const base = `http://127.0.0.1:${port}`;
+
+      // GET /health + HEAD /health
+      const healthGet = await fetch(base + "/health");
+      expect(healthGet.status).toBe(200);
+      expect(healthGet.headers.get("content-type")).toContain(
+        "application/json",
+      );
+      expect(healthGet.headers.get("cache-control")).toBe("no-store");
+      expect(healthGet.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(healthGet.headers.get("x-frame-options")).toBe("DENY");
+      expect(healthGet.headers.get("referrer-policy")).toBe(
+        "strict-origin-when-cross-origin",
+      );
+      expect(healthGet.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; frame-ancestors 'none'",
+      );
+      expect(await healthGet.json()).toEqual({
+        status: "ok",
+        version: "0.2.0",
+      });
+
+      const healthHead = await fetch(base + "/health", { method: "HEAD" });
+      expect(healthHead.status).toBe(200);
+      expect(healthHead.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(healthHead.headers.get("x-frame-options")).toBe("DENY");
+      expect(healthHead.headers.get("referrer-policy")).toBe(
+        "strict-origin-when-cross-origin",
+      );
+      expect(healthHead.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; frame-ancestors 'none'",
+      );
+      expect(await healthHead.text()).toBe("");
+
+      // JSON metadata endpoints carry security headers + open CORS
+      for (const path of [
+        "/.well-known/mcp/server-card.json",
+        "/.well-known/mcp.json",
+      ]) {
+        const metaRes = await fetch(base + path, {
+          headers: { Origin: "https://any-directory.example" },
+        });
+        expect(metaRes.status).toBe(200);
+        expect(metaRes.headers.get("access-control-allow-origin")).toBe("*");
+        expect(metaRes.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(metaRes.headers.get("x-frame-options")).toBe("DENY");
+        expect(metaRes.headers.get("referrer-policy")).toBe(
+          "strict-origin-when-cross-origin",
+        );
+        expect(metaRes.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; frame-ancestors 'none'",
+        );
+      }
+
+      // Streamable HTTP POST /mcp with allowlisted Origin keeps CORS intact and adds security headers
+      const mcpRes = await fetch(base + "/mcp", {
+        method: "POST",
+        headers: {
+          Origin: "https://claude.ai",
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "header-test", version: "1.0" },
+          },
+        }),
+      });
+      expect(mcpRes.status).toBe(200);
+      expect(mcpRes.headers.get("access-control-allow-origin")).toBe(
+        "https://claude.ai",
+      );
+      expect(mcpRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(mcpRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(mcpRes.headers.get("referrer-policy")).toBe(
+        "strict-origin-when-cross-origin",
+      );
+      expect(mcpRes.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; frame-ancestors 'none'",
+      );
+
+      // HTML discovery page on GET /mcp keeps inline styles allowed in CSP
+      const htmlRes = await fetch(base + "/mcp", {
+        headers: { Accept: "text/html" },
+      });
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(htmlRes.headers.get("referrer-policy")).toBe(
+        "strict-origin-when-cross-origin",
+      );
+      expect(htmlRes.headers.get("content-security-policy")).toContain(
+        "style-src 'unsafe-inline'",
+      );
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

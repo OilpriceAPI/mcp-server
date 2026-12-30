@@ -770,4 +770,49 @@ describe("multi-platform OAuth, CIMD, step-up scopes, and 1-click bridge", () =>
       provider.close();
     }
   });
+
+  it("serves RFC 9728 metadata with security headers and CORS on standalone createOAuthApp", async () => {
+    const { createOAuthApp } = await import("../pluginOAuth.js");
+    const provider = new PluginOAuth(origin, vi.fn());
+    const app = createOAuthApp(provider);
+    const server = app.listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      for (const path of [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+      ]) {
+        const res = await fetch(`http://127.0.0.1:${port}${path}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("access-control-allow-origin")).toBe("*");
+        expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("x-frame-options")).toBe("DENY");
+        expect(res.headers.get("referrer-policy")).toBe(
+          "strict-origin-when-cross-origin",
+        );
+        expect(res.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; frame-ancestors 'none'",
+        );
+        expect(await res.json()).toEqual({
+          resource: `${origin}/mcp`,
+          authorization_servers: [`${origin}/`],
+          bearer_methods_supported: ["header"],
+          scopes_supported: ["energy:read", "energy:write"],
+          resource_name: "OilPriceAPI",
+          resource_documentation: "https://docs.oilpriceapi.com",
+        });
+      }
+
+      const postRes = await fetch(
+        `http://127.0.0.1:${port}/.well-known/oauth-protected-resource`,
+        { method: "POST" },
+      );
+      expect(postRes.status).toBe(405);
+      expect(postRes.headers.get("allow")).toBe("GET, HEAD, OPTIONS");
+    } finally {
+      server.close();
+      provider.close();
+    }
+  });
 });
