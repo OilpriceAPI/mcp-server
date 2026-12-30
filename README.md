@@ -303,9 +303,9 @@ All tools are prefixed with `opa_` to avoid name collisions when multiple MCP se
 | `opa_list_commodities`    | Account-visible commodity catalog returned by the live API                                      |
 | `opa_get_history`         | Historical prices with high/low/avg/change (day/week/month/year)                                |
 | `opa_get_history_range`   | Dated price rows for 1-5 commodities over a start/end date range, hourly to monthly, paged      |
-| `opa_get_futures`         | Front-month futures (Brent, WTI, gasoil, TTF, JKM, EU carbon)                                   |
-| `opa_get_futures_curve`   | Full forward curve with contango/backwardation analysis                                         |
-| `opa_get_futures_history` | Brent, WTI, NYMEX natural gas, ICE gasoil OHLC history per contract month, up to 730 days        |
+| `opa_get_futures`         | Front-month futures (Brent, WTI, gasoil, TTF, JKM, EU carbon, UK NBP gas, Irish power)          |
+| `opa_get_futures_curve`   | Full forward curve with contango/backwardation analysis; settlement curve by trading date for UK NBP gas and Irish power |
+| `opa_get_futures_history` | Brent, WTI, NYMEX natural gas, ICE gasoil OHLC history per contract month, up to 730 days; UK NBP gas and Irish power daily settlements per contract, up to 1830 days |
 | `opa_get_continuous_futures_history` | Continuous front-month Brent or WTI daily/weekly/monthly bars (revisable snapshots, not settlements) |
 | `opa_get_marine_fuels`    | Bunker fuel prices by port and fuel type (VLSFO/MGO/IFO380)                                     |
 | `opa_get_marine_ports`    | Bunkering port directory (UN/LOCODE, region, fuel services) or one port with recent prices      |
@@ -384,7 +384,11 @@ The market brief gives a multi-commodity snapshot in one call. Subscriptions ("w
 "What's the current 3-2-1 crack spread?"
 "What's the UPS ground fuel surcharge?"
 "Show me the gasoil futures curve"
+"Show me the UK NBP gas curve for 2026-12-23"
+"How has the Irish power 2027-Q1 contract settled since 1 December?"
 ```
+
+UK NBP gas (`nbp-gas`) is quoted in pence per therm; its quarters, seasons and years are averages derived from the monthly contracts. Irish SEM baseload power (`irish-power`) is quoted in EUR per MWh and is thinly traded, so a settlement may be an exchange estimate. Both are end-of-day values, one per trading date.
 
 ## Resources
 

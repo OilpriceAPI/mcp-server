@@ -13,6 +13,8 @@ import {
   FUEL_SURCHARGE_CALC_ROUNDING,
   FUEL_SURCHARGE_MODES,
   FUTURES_INSTRUMENT_QUOTE,
+  isSettlementCurveFamily,
+  SETTLEMENT_CURVE_NOTES,
   clientAttributionHeaders,
   fuelSurchargeEndpoint,
   productFactsProvider,
@@ -90,7 +92,13 @@ const schemas = {
         "lng-jkm",
         "eua-carbon",
         "uk-carbon",
+        "nbp-gas",
+        "irish-power",
       ]),
+      period: z
+        .enum(["month", "quarter", "season", "year"])
+        .describe("nbp-gas and irish-power only: return one contract period.")
+        .optional(),
       limit: z.number().int().min(1).max(12).default(12),
     })
     .strict(),
@@ -236,7 +244,7 @@ const descriptions: Record<EnergyTool, string> = {
   energy_history:
     "Read one authenticated commodity's daily historical observations over at most 30 days and 100 rows, plus a server-computed summary derived strictly from returned observations. Accepts any catalog code. No pagination or anonymous history.",
   energy_futures_curve:
-    "Read an authenticated energy or carbon forward curve, at most 12 contracts, plus front-to-back curve structure summary. Preserve contract month, trading date and expiration semantics. Missing expiration or source dates remain unreported. Account entitlement is enforced by OilPriceAPI.",
+    "Read an authenticated energy or carbon forward curve, at most 12 contracts, plus front-to-back curve structure summary. Preserve contract month, trading date and expiration semantics. Missing expiration or source dates remain unreported. nbp-gas (UK NBP gas, pence per therm) and irish-power (Irish SEM baseload power, EUR per MWh) return daily settlements by month, quarter and year, plus NBP seasons, with an optional period filter; NBP quarters, seasons and years are averages derived from the months, and Irish power is thinly traded, so a settlement may be an exchange estimate. Account entitlement is enforced by OilPriceAPI.",
   energy_marine_fuels:
     "Read authenticated bunker quotes for 1–4 UN/LOCODE ports (for example NLRTM, SGSIN, USHOU, AEFJR) and one exact grade: VLSFO, MGO_05S or HFO_380. Preserve port, grade and per-quote freshness. No substitution when a quote is unavailable. Account entitlement is enforced by OilPriceAPI.",
   energy_drilling:
@@ -885,7 +893,52 @@ export async function executeEnergyTool(
           completeness:
             "First bounded page only; summary is derived strictly from returned observations. Do not infer complete window coverage or zero change from missing observations.",
         };
+      } else if (
+        tool === "energy_futures_curve" &&
+        isSettlementCurveFamily(input.instrument)
+      ) {
+        // Base route: these families have no /curve, and rows carry
+        // contract/period/settlement instead of contract_month/settlement_price.
+        const data = record(await api(`/v1/futures/${input.instrument}`));
+        if (!Array.isArray(data.contracts))
+          throw new PluginFailure("unavailable");
+        const label = (value: unknown) =>
+          typeof value === "string" && /^[\w-]{1,20}$/.test(value)
+            ? value
+            : null;
+        const matching = data.contracts
+          .map(record)
+          .filter((row) => !input.period || row.period === input.period);
+        const contracts = matching.slice(0, input.limit).map((row) => {
+          const valid =
+            typeof row.settlement === "number" &&
+            Number.isFinite(row.settlement) &&
+            label(row.contract) !== null;
+          return {
+            contract: label(row.contract),
+            period: label(row.period),
+            delivery_start: label(row.delivery_start),
+            delivery_end: label(row.delivery_end),
+            settlement: valid ? row.settlement : null,
+            derived: row.derived === true,
+            availability: valid ? "available" : "unavailable",
+          };
+        });
+        count = contracts.filter(
+          (row) => row.availability === "available",
+        ).length;
+        body = {
+          dataset: "futures_settlement_curve",
+          instrument: input.instrument,
+          ...publicFields(data),
+          trade_date: label(data.trade_date),
+          quote_basis: FUTURES_INSTRUMENT_QUOTE[input.instrument],
+          contracts,
+          contracts_not_shown: matching.length - contracts.length,
+          series_note: SETTLEMENT_CURVE_NOTES[input.instrument],
+        };
       } else if (tool === "energy_futures_curve") {
+        if (input.period) throw new PluginFailure("invalid_argument");
         const data = record(await api(`/v1/futures/${input.instrument}/curve`));
         if (
           typeof data.instrument === "string" &&
