@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 15,
+  "ledgerVersion": 18,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -173,14 +173,15 @@
     },
     {
       "id": "futures-expanded",
-      "title": "Expanded futures: gasoil, TTF, JKM, carbon, forward curves, OHLC and intraday",
+      "title": "Expanded futures: gasoil, TTF, JKM, carbon, UK NBP gas, Irish power, forward curves, OHLC and intraday",
       "status": "partial",
       "owner": "mcp-server",
       "tools": [
         "opa_get_futures",
-        "opa_get_futures_curve"
+        "opa_get_futures_curve",
+        "opa_get_futures_history"
       ],
-      "reason": "Latest and curve for all eight instruments are exposed through preview /v1/futures/{slug} and /curve routes. OHLC, intraday and non-canonical history stay deferred until the API publishes stable schemas (route policy: product_preview).",
+      "reason": "Latest and curve for eight instruments are exposed through preview /v1/futures/{slug} and /curve routes. UK NBP gas and Irish power (ledger 18) expose the settlement curve on the base route and per-contract /historical; their /curve aliases, OHLC, intraday and non-canonical history stay deferred until the API publishes stable schemas (route policy: product_preview).",
       "pathPrefixes": [
         {
           "prefix": "/v1/futures",
@@ -615,6 +616,14 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/commodities/categories",
+      "family": "commodities",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "opa_list_commodities already groups the catalogue; negligible measured demand."
+    },
+    {
       "operation": "GET /v1/commodities/{code}",
       "family": "commodities",
       "status": "not_exposed",
@@ -629,14 +638,6 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Next candidate after the three selections; would let an agent ask what this account can access for one code."
-    },
-    {
-      "operation": "GET /v1/commodities/categories",
-      "family": "commodities",
-      "status": "not_exposed",
-      "disposition": "deferred",
-      "owner": "mcp-server",
-      "reason": "opa_list_commodities already groups the catalogue; negligible measured demand."
     },
     {
       "operation": "GET /v1/constraints/monitors",
@@ -798,6 +799,14 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/ei/well-permits/by-formation",
+      "family": "well-lifecycle",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published formation breakdown endpoint; existing permit list/search/preview tools cover general permit workflows while formation-level grouping is evaluated separately."
+    },
+    {
       "operation": "GET /v1/ei/well-permits/preview",
       "family": "well-lifecycle",
       "status": "exposed",
@@ -805,14 +814,6 @@
         "opa_preview_well_permits"
       ],
       "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/ei/well-permits/by-formation",
-      "family": "well-lifecycle",
-      "status": "not_exposed",
-      "disposition": "deferred",
-      "owner": "mcp-server",
-      "reason": "Newly published formation breakdown endpoint; existing permit list/search/preview tools cover general permit workflows while formation-level grouping is evaluated separately."
     },
     {
       "operation": "GET /v1/electricity",
@@ -824,24 +825,6 @@
     },
     {
       "operation": "GET /v1/fuel-surcharge",
-      "family": "fuel-surcharge",
-      "status": "exposed",
-      "tools": [
-        "opa_get_fuel_surcharge"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/fuel-surcharge/{carrier}/history",
-      "family": "fuel-surcharge",
-      "status": "exposed",
-      "tools": [
-        "opa_get_fuel_surcharge"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/fuel-surcharge/{carrier}/latest",
       "family": "fuel-surcharge",
       "status": "exposed",
       "tools": [
@@ -892,6 +875,48 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Newly published Union Pacific rail carload fuel surcharge preview (oilpriceapi-api#11544); revisit once rail surcharge demand and live contract coverage are established."
+    },
+    {
+      "operation": "GET /v1/fuel-surcharge/{carrier}/history",
+      "family": "fuel-surcharge",
+      "status": "exposed",
+      "tools": [
+        "opa_get_fuel_surcharge"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/fuel-surcharge/{carrier}/latest",
+      "family": "fuel-surcharge",
+      "status": "exposed",
+      "tools": [
+        "opa_get_fuel_surcharge"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/futures/api2-coal",
+      "family": "futures-expanded",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published API2 coal futures endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/futures/api2-coal/curve",
+      "family": "futures-expanded",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published API2 coal futures forward-curve endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/futures/api2-coal/historical",
+      "family": "futures-expanded",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published API2 coal futures historical endpoint; deferred pending measured MCP demand."
     },
     {
       "operation": "GET /v1/futures/brent",
@@ -982,6 +1007,33 @@
       "reason": "Venue alias of GET /v1/futures/wti; opa_get_futures maps ice-wti input to the canonical slug."
     },
     {
+      "operation": "GET /v1/futures/irish-power",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures",
+        "opa_get_futures_curve"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/futures/irish-power/curve",
+      "family": "futures-expanded",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published Irish power futures forward-curve endpoint; opa_get_futures_curve calls GET /v1/futures/irish-power directly, so /curve stays deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/futures/irish-power/historical",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures_history"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/futures/natural-gas",
       "family": "futures",
       "status": "exposed",
@@ -1007,6 +1059,33 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Calendar spreads are derivable from opa_get_futures_curve; selection 2 (#124) shipped settlement history only, so spreads stay deferred until measured demand says otherwise."
+    },
+    {
+      "operation": "GET /v1/futures/nbp-gas",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures",
+        "opa_get_futures_curve"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/futures/nbp-gas/curve",
+      "family": "futures-expanded",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published UK NBP natural gas futures forward-curve endpoint; opa_get_futures_curve calls GET /v1/futures/nbp-gas directly, so /curve stays deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/futures/nbp-gas/historical",
+      "family": "futures-expanded",
+      "status": "exposed",
+      "tools": [
+        "opa_get_futures_history"
+      ],
+      "owner": "mcp-server"
     },
     {
       "operation": "GET /v1/futures/oman",
@@ -1178,23 +1257,6 @@
       "owner": "mcp-server"
     },
     {
-      "operation": "GET /v1/market_brief",
-      "family": "market-brief",
-      "status": "not_exposed",
-      "disposition": "alias",
-      "owner": "mcp-server",
-      "reason": "Underscore alias of GET /v1/market-brief."
-    },
-    {
-      "operation": "GET /v1/market-brief",
-      "family": "market-brief",
-      "status": "exposed",
-      "tools": [
-        "opa_get_market_brief"
-      ],
-      "owner": "mcp-server"
-    },
-    {
       "operation": "GET /v1/maritime/arbitrage",
       "family": "marine",
       "status": "not_exposed",
@@ -1211,12 +1273,21 @@
       "reason": "Newly published EU ETS/FuelEU maritime compliance-cost estimator; deferred pending measured MCP demand."
     },
     {
-      "operation": "POST /v1/maritime/compliance-cost",
-      "family": "marine",
+      "operation": "GET /v1/market-brief",
+      "family": "market-brief",
+      "status": "exposed",
+      "tools": [
+        "opa_get_market_brief"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/market_brief",
+      "family": "market-brief",
       "status": "not_exposed",
-      "disposition": "deferred",
+      "disposition": "alias",
       "owner": "mcp-server",
-      "reason": "Newly published POST variant of EU ETS/FuelEU maritime compliance-cost estimator; deferred pending measured MCP demand."
+      "reason": "Underscore alias of GET /v1/market-brief."
     },
     {
       "operation": "GET /v1/meta/limits",
@@ -1371,6 +1442,22 @@
       "owner": "mcp-server"
     },
     {
+      "operation": "GET /v1/rig-counts/world",
+      "family": "drilling",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published monthly OPEC MOMR world rig count endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/rig-counts/world/editions",
+      "family": "drilling",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published monthly OPEC MOMR world rig count editions endpoint; deferred pending measured MCP demand."
+    },
+    {
       "operation": "GET /v1/sample",
       "family": "demo",
       "status": "not_exposed",
@@ -1424,33 +1511,6 @@
     },
     {
       "operation": "GET /v1/spreads/crack/historical",
-      "family": "spreads",
-      "status": "exposed",
-      "tools": [
-        "opa_get_spread"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/spreads/spark",
-      "family": "spreads",
-      "status": "exposed",
-      "tools": [
-        "opa_get_spread"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/spreads/spark/all",
-      "family": "spreads",
-      "status": "exposed",
-      "tools": [
-        "opa_get_spread"
-      ],
-      "owner": "mcp-server"
-    },
-    {
-      "operation": "GET /v1/spreads/spark/historical",
       "family": "spreads",
       "status": "exposed",
       "tools": [
@@ -1533,6 +1593,33 @@
       "reason": "Physical premiums; low measured demand."
     },
     {
+      "operation": "GET /v1/spreads/spark",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/spreads/spark/all",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/spreads/spark/historical",
+      "family": "spreads",
+      "status": "exposed",
+      "tools": [
+        "opa_get_spread"
+      ],
+      "owner": "mcp-server"
+    },
+    {
       "operation": "GET /v1/status",
       "family": "data-quality",
       "status": "exposed",
@@ -1577,14 +1664,6 @@
       "owner": "mcp-server"
     },
     {
-      "operation": "GET /v1/subscriptions/{id}",
-      "family": "subscription-lifecycle",
-      "status": "not_exposed",
-      "disposition": "deferred",
-      "owner": "mcp-server",
-      "reason": "opa_list_subscriptions already returns each watch; single-watch read adds little for an agent."
-    },
-    {
       "operation": "GET /v1/subscriptions/events",
       "family": "subscription-lifecycle",
       "status": "exposed",
@@ -1592,6 +1671,14 @@
         "opa_get_subscription_events"
       ],
       "owner": "mcp-server"
+    },
+    {
+      "operation": "GET /v1/subscriptions/{id}",
+      "family": "subscription-lifecycle",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "opa_list_subscriptions already returns each watch; single-watch read adds little for an agent."
     },
     {
       "operation": "GET /v1/webhooks",
@@ -1765,6 +1852,14 @@
       "reason": "Rotates a secret; never routed through an LLM tool call."
     },
     {
+      "operation": "POST /v1/maritime/compliance-cost",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published POST variant of EU ETS/FuelEU maritime compliance-cost estimator; deferred pending measured MCP demand."
+    },
+    {
       "operation": "POST /v1/prices/batch",
       "family": "prices",
       "status": "not_exposed",
@@ -1907,6 +2002,21 @@
       "ledgerVersion": 15,
       "date": "2026-12-24",
       "summary": "Expose keyless Ed25519 cryptographic receipt verification POST /v1/verify via opa_verify_price_signature (offline JWKS verification via node:crypto with POST /v1/verify online fallback) in data-quality."
+    },
+    {
+      "ledgerVersion": 16,
+      "date": "2026-12-26",
+      "summary": "Record newly published European futures operations (GET /v1/futures/irish-power, GET /v1/futures/irish-power/historical, GET /v1/futures/nbp-gas, GET /v1/futures/nbp-gas/historical) as deferred in futures-expanded. No tool exposure change."
+    },
+    {
+      "ledgerVersion": 17,
+      "date": "2026-12-27",
+      "summary": "Record newly published European futures operations (GET /v1/futures/api2-coal, GET /v1/futures/api2-coal/curve, GET /v1/futures/api2-coal/historical, GET /v1/futures/irish-power/curve, GET /v1/futures/nbp-gas/curve) as deferred in futures-expanded. No tool exposure change."
+    },
+    {
+      "ledgerVersion": 18,
+      "date": "2026-12-30",
+      "summary": "Expose the UK NBP gas and Irish power settlement curves and per-contract settlement history (GET /v1/futures/nbp-gas, /v1/futures/irish-power and their /historical routes) in futures-expanded; record newly published GET /v1/rig-counts/world and GET /v1/rig-counts/world/editions as deferred in drilling."
     }
   ]
 }
