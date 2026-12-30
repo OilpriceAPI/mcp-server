@@ -199,6 +199,9 @@ export const COMMODITY_ALIASES: Record<string, string> = {
   "middle east oil": "DUBAI_CRUDE_USD",
 
   // Natural Gas
+  // Hub names before the generic gas names: "nbp gas price" fuzzy-matched Henry Hub.
+  ttf: "DUTCH_TTF_EUR",
+  nbp: "NATURAL_GAS_GBP",
   "natural gas": "NATURAL_GAS_USD",
   gas: "NATURAL_GAS_USD",
   "nat gas": "NATURAL_GAS_USD",
@@ -209,7 +212,6 @@ export const COMMODITY_ALIASES: Record<string, string> = {
   "uk natural gas": "NATURAL_GAS_GBP",
   "british gas": "NATURAL_GAS_GBP",
   "european gas": "DUTCH_TTF_EUR",
-  ttf: "DUTCH_TTF_EUR",
   "dutch ttf": "DUTCH_TTF_EUR",
   "eu gas": "DUTCH_TTF_EUR",
 
@@ -267,6 +269,10 @@ export const COMMODITY_INFO: Record<string, { name: string; unit: string }> = {
   DUBAI_CRUDE_USD: { name: "Dubai Crude Oil", unit: "barrel" },
   NATURAL_GAS_USD: { name: "US Natural Gas (Henry Hub)", unit: "MMBtu" },
   NATURAL_GAS_GBP: { name: "UK Natural Gas", unit: "therm" },
+  NATURAL_GAS_NBP_DAY_AHEAD_GBP: {
+    name: "UK NBP Natural Gas (next calendar day)",
+    unit: "therm",
+  },
   DUTCH_TTF_EUR: { name: "European Natural Gas (TTF)", unit: "MWh" },
   COAL_USD: { name: "Coal", unit: "metric ton" },
   NEWCASTLE_COAL_USD: { name: "Newcastle Coal", unit: "metric ton" },
@@ -490,6 +496,11 @@ export const FUTURES_CONTRACTS = [
   "eua-carbon",
   "UKA",
   "uk-carbon",
+  // UK NBP gas and Irish SEM baseload power (settlement curves)
+  "NBP",
+  "nbp-gas",
+  "ISEM",
+  "irish-power",
 ] as const;
 
 // Map every accepted contract code/alias to its canonical API slug.
@@ -518,6 +529,10 @@ export const FUTURES_CONTRACT_SLUGS: Record<
   "eua-carbon": "eu-carbon",
   UKA: "uk-carbon",
   "uk-carbon": "uk-carbon",
+  NBP: "nbp-gas",
+  "nbp-gas": "nbp-gas",
+  ISEM: "irish-power",
+  "irish-power": "irish-power",
 };
 
 export const FUTURES_CONTRACT_NAMES: Record<
@@ -545,7 +560,60 @@ export const FUTURES_CONTRACT_NAMES: Record<
   "eua-carbon": "EU Carbon Allowance (EUA)",
   UKA: "UK Carbon Allowance (UKA)",
   "uk-carbon": "UK Carbon Allowance (UKA)",
+  NBP: "UK NBP Natural Gas",
+  "nbp-gas": "UK NBP Natural Gas",
+  ISEM: "Irish SEM Baseload Power",
+  "irish-power": "Irish SEM Baseload Power",
 };
+
+// ---------------------------------------------------------------------------
+// Settlement-curve families: UK NBP gas and Irish SEM baseload power.
+//
+// They have two routes only: GET /v1/futures/{slug}?date= (the whole curve for
+// one trading date) and /historical?contract=&start_date=&end_date=. There is
+// no /curve, and rows carry `contract` + `settlement`, not `contract_month` +
+// `last_price`.
+// ---------------------------------------------------------------------------
+
+export const SETTLEMENT_CURVE_FAMILIES = ["nbp-gas", "irish-power"] as const;
+export type SettlementCurveFamily = (typeof SETTLEMENT_CURVE_FAMILIES)[number];
+
+export function isSettlementCurveFamily(
+  slug: string,
+): slug is SettlementCurveFamily {
+  return (SETTLEMENT_CURVE_FAMILIES as readonly string[]).includes(slug);
+}
+
+export const SETTLEMENT_CURVE_NOTES: Record<SettlementCurveFamily, string> = {
+  "nbp-gas":
+    "Quarters, seasons and years are day-weighted averages derived from the monthly contracts, not exchange settlements.",
+  "irish-power":
+    "Thinly traded: a settlement may be an exchange estimate set on a day without trades.",
+};
+
+interface SettlementCurveContract {
+  contract: string;
+  period: string;
+  delivery_start?: string;
+  delivery_end?: string;
+  settlement: number;
+  derived?: boolean;
+}
+
+interface SettlementCurveData {
+  unit?: string;
+  note?: string;
+  trade_date?: string;
+  stale?: boolean;
+  contracts?: SettlementCurveContract[];
+}
+
+interface SettlementHistoryData {
+  unit?: string;
+  note?: string;
+  contract?: string;
+  settlements?: Array<{ trade_date: string; settlement: number }>;
+}
 
 // ---------------------------------------------------------------------------
 // Futures quote basis (#87)
@@ -581,6 +649,8 @@ export const FUTURES_INSTRUMENT_QUOTE: Record<string, FuturesQuoteBasis> = {
   "lng-jkm": { currency: "USD", unit: "MMBtu" },
   "eu-carbon": { currency: "EUR", unit: "tonne CO2" },
   "uk-carbon": { currency: "GBP", unit: "tonne CO2" },
+  "nbp-gas": { currency: "GBp", unit: "therm" },
+  "irish-power": { currency: "EUR", unit: "MWh" },
 };
 
 /**
@@ -1275,6 +1345,11 @@ export function resolveCommodityCode(input: string): string | null {
   // onto a different commodity. A refusal is recoverable; a wrong number is not.
   if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(normalized)) {
     return normalized.toUpperCase();
+  }
+
+  // Not an alias: the fuzzy loop would match a bare "day ahead" onto NBP.
+  if (/\bnbp\b/.test(normalized) && /\bday[ -]ahead\b/.test(normalized)) {
+    return "NATURAL_GAS_NBP_DAY_AHEAD_GBP";
   }
 
   // Fuzzy match — natural language only ("brent crude oil price" -> "brent
@@ -3009,17 +3084,17 @@ const KEYLESS_TOOL_TEASERS: Record<string, { does: string; example: string }> =
         "Page 1 of 3 (1,160 rows; newest first) · BRENT_CRUDE_USD — USD per barrel · | YYYY-MM-DD | XX.XX | · | YYYY-MM-DD | XX.XX |",
     },
     opa_get_futures: {
-      does: "Returns the latest front-month futures contract price for crude, gasoil, natural gas, TTF, LNG JKM, and carbon contracts.",
+      does: "Returns the latest front-month futures contract price for crude, gasoil, natural gas, TTF, LNG JKM, carbon, UK NBP gas and Irish power contracts.",
       example:
         "Brent Crude Futures (BZ) — Front Month (MMM-YY): $XX.XX (+X.XX%)",
     },
     opa_get_futures_curve: {
-      does: "Returns the full futures forward curve across contract months with contango/backwardation analysis.",
+      does: "Returns the full futures forward curve across contract months with contango/backwardation analysis. UK NBP gas and Irish power return the settlement curve for one trading date instead.",
       example:
         "Month: MMM-YY → Settlement $XX.XX (× NN contracts) | Market Structure: contango/backwardation",
     },
     opa_get_futures_history: {
-      does: "Returns daily, weekly or monthly OHLC history per contract month for Brent, WTI, NYMEX natural gas or ICE Low Sulphur Gas Oil futures over a date range of up to 730 days, with exchange settlement where the API reports one.",
+      does: "Returns daily, weekly or monthly OHLC history per contract month for Brent, WTI, NYMEX natural gas or ICE Low Sulphur Gas Oil futures over a date range of up to 730 days, with exchange settlement where the API reports one. UK NBP gas and Irish power return daily settlements for one contract, up to 1830 days.",
       example:
         "Brent futures 2026-12 — USD per bbl · | 2026-09-01 | 88.58 | 92.12 | 88.46 | 91.92 | · 4 trading days",
     },
@@ -4219,19 +4294,93 @@ server.registerTool(
   },
 );
 
+/** Unit, trading date, staleness and caveats for a settlement-curve family. */
+function settlementCurveContext(
+  slug: SettlementCurveFamily,
+  data: SettlementCurveData | SettlementHistoryData,
+): { unit: string; lines: string[] } {
+  const basis = FUTURES_INSTRUMENT_QUOTE[slug];
+  const unit = data.unit ?? `${basis.currency} per ${basis.unit}`;
+  const lines = [
+    `- **Unit**: ${unit}. No currency conversion is applied.`,
+    `- _${SETTLEMENT_CURVE_NOTES[slug]}_`,
+  ];
+  if (data.note) lines.push(`- _${data.note}_`);
+  return { unit, lines };
+}
+
+async function settlementCurveResult(
+  slug: SettlementCurveFamily,
+  view: "nearest" | "curve",
+  date?: string,
+) {
+  const name = FUTURES_CONTRACT_NAMES[slug];
+  const outcome = await requestApi<SettlementCurveData>(
+    `/v1/futures/${slug}${date ? `?date=${date}` : ""}`,
+  );
+  const data = outcome.data;
+  const contracts = (data?.contracts ?? []).filter((c) =>
+    Number.isFinite(c.settlement),
+  );
+  const nearest = contracts.find((c) => c.period === "month") ?? contracts[0];
+  if (!data || !nearest) {
+    return errorResult(
+      describeUnavailable(
+        `${name} settlements${date ? ` for ${date}` : ""}`,
+        outcome,
+        `No ${name} settlements${date ? ` for ${date}` : ""}. Weekends and exchange holidays have none.`,
+      ),
+    );
+  }
+
+  const { unit, lines } = settlementCurveContext(slug, data);
+  const text = [
+    `# ${name} Futures${view === "curve" ? " Settlement Curve" : ""}`,
+    "",
+    ...(view === "nearest"
+      ? [
+          `**Nearest listed contract (${nearest.contract})**: ${nearest.settlement} ${unit}`,
+          "",
+        ]
+      : []),
+    `- **Trading date**: ${reportedValue(data.trade_date)}${data.stale ? " (⚠ stale: no newer curve is available)" : ""}`,
+    ...lines,
+    ...(view === "curve"
+      ? [
+          "",
+          "| Contract | Period | Delivery | Settlement | Derived |",
+          "| --- | --- | --- | --- | --- |",
+          ...contracts.map(
+            (c) =>
+              `| ${c.contract} | ${c.period} | ${reportedValue(c.delivery_start)} to ${reportedValue(c.delivery_end)} | ${c.settlement} | ${c.derived ? "yes" : "no"} |`,
+          ),
+        ]
+      : []),
+    "",
+    "_Data from [OilPriceAPI](https://oilpriceapi.com)_",
+  ].join("\n");
+
+  return textResult(
+    await appendResponseProvenance(text, outcome, {
+      auditReceipt: true,
+      label: `futures/${slug}`,
+    }),
+  );
+}
+
 server.registerTool(
   "opa_get_futures",
   {
     title: "Get Futures Price",
     description:
-      "Get the latest front-month futures contract price for energy commodities. Use canonical instrument slugs: brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, or uk-carbon. Contract codes and older venue slugs remain compatibility inputs. For the forward curve returned for this account, use opa_get_futures_curve instead. " +
+      "Get the latest front-month futures contract price for energy commodities. Use canonical instrument slugs: brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, uk-carbon, nbp-gas, or irish-power. Contract codes and older venue slugs remain compatibility inputs. UK NBP gas (nbp-gas) is quoted in pence per therm and Irish power (irish-power) in EUR per MWh. For the forward curve returned for this account, use opa_get_futures_curve instead. " +
       ACCOUNT_ENTITLEMENT_GUIDANCE,
     inputSchema: {
       contract: z
         .enum(FUTURES_CONTRACTS)
         .default("brent")
         .describe(
-          "Canonical instrument slug (recommended): brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, or uk-carbon. Contract codes and legacy venue slugs remain accepted for compatibility (default: brent).",
+          "Canonical instrument slug (recommended): brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, uk-carbon, nbp-gas, or irish-power. Contract codes and legacy venue slugs remain accepted for compatibility (default: brent).",
         ),
     },
     annotations: READ_TOOL_ANNOTATIONS,
@@ -4240,6 +4389,9 @@ server.registerTool(
     if (!getApiKey()) return keylessTeaserResult("opa_get_futures");
 
     const slug = FUTURES_CONTRACT_SLUGS[contract];
+    if (isSettlementCurveFamily(slug)) {
+      return settlementCurveResult(slug, "nearest");
+    }
     // Latest = GET /v1/futures/{slug} (no /latest, no ?contract= query param).
     const outcome = await requestApi<FuturesLatestData>(`/v1/futures/${slug}`);
     const response = outcome.data;
@@ -4285,22 +4437,42 @@ server.registerTool(
   {
     title: "Get Futures Curve",
     description:
-      "Get the futures forward-curve contracts returned for this account. Use canonical instrument slugs: brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, or uk-carbon. Contract codes and older venue slugs remain compatibility inputs. Returns available contract months with settlement prices plus market-structure analysis. " +
+      "Get the futures forward-curve contracts returned for this account. Use canonical instrument slugs: brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, uk-carbon, nbp-gas, or irish-power. Contract codes and older venue slugs remain compatibility inputs. Returns available contract months with settlement prices plus market-structure analysis. nbp-gas (UK NBP gas, pence per therm) and irish-power (Irish SEM baseload power, EUR per MWh) return daily settlements for one trading date by month, quarter and year, plus seasons for NBP; NBP quarters, seasons and years are averages derived from the months, and Irish power is thinly traded, so a settlement may be an exchange estimate. " +
       ACCOUNT_ENTITLEMENT_GUIDANCE,
     inputSchema: {
       contract: z
         .enum(FUTURES_CONTRACTS)
         .default("brent")
         .describe(
-          "Canonical instrument slug (recommended): brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, or uk-carbon. Contract codes and legacy venue slugs remain accepted for compatibility (default: brent).",
+          "Canonical instrument slug (recommended): brent, wti, gasoil, natural-gas, ttf-gas, lng-jkm, eu-carbon, uk-carbon, nbp-gas, or irish-power. Contract codes and legacy venue slugs remain accepted for compatibility (default: brent).",
+        ),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe(
+          "Trading date, YYYY-MM-DD, for nbp-gas and irish-power only. Defaults to the latest available date.",
         ),
     },
     annotations: READ_TOOL_ANNOTATIONS,
   },
-  async ({ contract }) => {
+  async ({ contract, date }) => {
     if (!getApiKey()) return keylessTeaserResult("opa_get_futures_curve");
 
     const slug = FUTURES_CONTRACT_SLUGS[contract];
+    if (date && !isSettlementCurveFamily(slug)) {
+      return errorResult(
+        "date is supported for nbp-gas and irish-power only. Omit it for the latest curve.",
+      );
+    }
+    if (date && !futuresHistoryDate(date)) {
+      return errorResult(
+        `date '${date}' is not a valid calendar date. Use YYYY-MM-DD.`,
+      );
+    }
+    if (isSettlementCurveFamily(slug)) {
+      return settlementCurveResult(slug, "curve", date);
+    }
     // Curve = GET /v1/futures/{slug}/curve (no generic ?contract= route).
     const outcome = await requestApi<FuturesCurveData>(
       `/v1/futures/${slug}/curve`,
@@ -4375,6 +4547,8 @@ export const FUTURES_HISTORY_INSTRUMENTS = [
   "wti",
   "natural-gas",
   "gasoil",
+  "nbp-gas",
+  "irish-power",
 ] as const;
 type FuturesHistoryInstrument = (typeof FUTURES_HISTORY_INSTRUMENTS)[number];
 
@@ -4385,6 +4559,8 @@ const FUTURES_HISTORY_PATHS: Record<FuturesHistoryInstrument, string> = {
   wti: "/v1/futures/wti/historical",
   "natural-gas": "/v1/futures/natural-gas/historical",
   gasoil: "/v1/futures/ice-gasoil/historical",
+  "nbp-gas": "/v1/futures/nbp-gas/historical",
+  "irish-power": "/v1/futures/irish-power/historical",
 };
 
 const FUTURES_HISTORY_NAMES: Record<FuturesHistoryInstrument, string> = {
@@ -4392,14 +4568,20 @@ const FUTURES_HISTORY_NAMES: Record<FuturesHistoryInstrument, string> = {
   wti: "WTI crude futures",
   "natural-gas": "NYMEX Henry Hub natural gas futures",
   gasoil: "ICE Low Sulphur Gas Oil futures",
+  "nbp-gas": "UK NBP natural gas futures",
+  "irish-power": "Irish SEM baseload power futures",
 };
 
 export const FUTURES_HISTORY_MAX_RANGE_DAYS = 730;
+export const SETTLEMENT_HISTORY_MAX_RANGE_DAYS = 1830;
 export const FUTURES_HISTORY_MAX_ROWS = 400;
 export const FUTURES_HISTORY_INTERVALS = ["daily", "weekly", "monthly"] as const;
 
 const FUTURES_HISTORY_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FUTURES_CONTRACT_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// nbp-gas and irish-power also list quarters and years, and NBP has seasons.
+const FUTURES_CONTRACT_PERIOD =
+  /^\d{4}(-(0[1-9]|1[0-2]|Q[1-4]|summer|winter))?$/;
 const DAY_MS = 86_400_000;
 
 function futuresHistoryDate(value: string): Date | null {
@@ -4534,19 +4716,68 @@ export function formatFuturesHistory(options: {
   return lines.join("\n");
 }
 
+async function settlementHistoryResult(
+  slug: SettlementCurveFamily,
+  contract: string,
+  from: string,
+  to: string,
+) {
+  const query = new URLSearchParams({
+    contract,
+    start_date: from,
+    end_date: to,
+  });
+  const outcome = await requestApi<SettlementHistoryData>(
+    `${FUTURES_HISTORY_PATHS[slug]}?${query.toString()}`,
+  );
+  const label = `${FUTURES_HISTORY_NAMES[slug]} ${contract} settlements from ${from} to ${to}`;
+  const rows = outcome.data?.settlements ?? [];
+  if (!outcome.data || rows.length === 0) {
+    return errorResult(
+      describeUnavailable(label, outcome, `No ${label}.`),
+    );
+  }
+
+  const { unit, lines } = settlementCurveContext(slug, outcome.data);
+  const shown = rows.slice(-FUTURES_HISTORY_MAX_ROWS);
+  return textResult(
+    [
+      `# ${FUTURES_HISTORY_NAMES[slug]} ${outcome.data.contract ?? contract} — daily settlements`,
+      "",
+      `- **Window**: ${from} to ${to} (trading days only)`,
+      `- **Rows returned by the API**: ${rows.length}`,
+      ...lines,
+      "",
+      `| Trading date | Settlement (${unit}) |`,
+      "| --- | --- |",
+      ...shown.map(
+        (r) => `| ${futuresCell(r.trade_date)} | ${futuresCell(r.settlement)} |`,
+      ),
+      ...(shown.length < rows.length
+        ? [
+            "",
+            `⚠ Partial answer: the API returned ${rows.length} rows and this answer shows the newest ${shown.length}. Use a shorter from/to window for the rest.`,
+          ]
+        : []),
+      "",
+      "_Data from [OilPriceAPI](https://oilpriceapi.com)_",
+    ].join("\n"),
+  );
+}
+
 server.registerTool(
   "opa_get_futures_history",
   {
     title: "Get Futures Settlement History",
     description:
-      "Get daily, weekly or monthly OHLC history per contract month for brent, wti, natural-gas (NYMEX Henry Hub) or gasoil (ICE Low Sulphur Gas Oil, USD per tonne) futures between two dates. Use when the user asks how a futures contract traded over time or for past settlements; opa_get_futures and opa_get_futures_curve return only the current front month and curve. The date range is at most 730 days and cannot include future dates. Pass contract_month (YYYY-MM) for one contract; without it every listed contract month is returned and the answer shows at most 400 rows, saying what it left out. Daily close is the last captured price; exchange settlement is shown where the API reports it. Futures data sits behind the API's futures entitlement. " +
+      "Get daily, weekly or monthly OHLC history per contract month for brent, wti, natural-gas (NYMEX Henry Hub) or gasoil (ICE Low Sulphur Gas Oil, USD per tonne) futures between two dates. Use when the user asks how a futures contract traded over time or for past settlements; opa_get_futures and opa_get_futures_curve return only the current front month and curve. The date range is at most 730 days and cannot include future dates. Pass contract_month (YYYY-MM) for one contract; without it every listed contract month is returned and the answer shows at most 400 rows, saying what it left out. Daily close is the last captured price; exchange settlement is shown where the API reports it. nbp-gas (UK NBP gas, pence per therm) and irish-power (Irish SEM baseload power, EUR per MWh) differ: contract_month is required and also takes a quarter, a year or an NBP season, rows are daily settlements only, and the range may reach 1830 days. NBP quarters, seasons and years are averages derived from the months; Irish power is thinly traded, so a settlement may be an exchange estimate. Futures data sits behind the API's futures entitlement. " +
       ACCOUNT_ENTITLEMENT_GUIDANCE,
     inputSchema: {
       contract: z
         .enum(FUTURES_HISTORY_INSTRUMENTS)
         .default("brent")
         .describe(
-          "Instrument: brent, wti, natural-gas, or gasoil (ICE Low Sulphur Gas Oil) (default: brent).",
+          "Instrument: brent, wti, natural-gas, gasoil (ICE Low Sulphur Gas Oil), nbp-gas (UK NBP gas) or irish-power (Irish SEM baseload) (default: brent).",
         ),
       from: z
         .string()
@@ -4557,17 +4788,21 @@ server.registerTool(
         .regex(FUTURES_HISTORY_DATE)
         .optional()
         .describe(
-          "Inclusive end date, YYYY-MM-DD (UTC). Defaults to today. At most 730 days after from.",
+          "Inclusive end date, YYYY-MM-DD (UTC). Defaults to today. At most 730 days after from (1830 for nbp-gas and irish-power).",
         ),
       contract_month: z
         .string()
-        .regex(FUTURES_CONTRACT_MONTH)
+        .regex(FUTURES_CONTRACT_PERIOD)
         .optional()
-        .describe("Optional contract month, YYYY-MM (e.g. '2026-12')."),
+        .describe(
+          "Contract month, YYYY-MM (e.g. '2026-12'). Optional, except for nbp-gas and irish-power, which require it and also accept a quarter ('2027-Q1') or year ('2027'); nbp-gas accepts '2027-summer' and '2027-winter'.",
+        ),
       interval: z
         .enum(FUTURES_HISTORY_INTERVALS)
         .default("daily")
-        .describe("Bar size: daily, weekly or monthly (default: daily)."),
+        .describe(
+          "Bar size: daily, weekly or monthly (default: daily). nbp-gas and irish-power are daily only.",
+        ),
     },
     annotations: READ_TOOL_ANNOTATIONS,
   },
@@ -4597,9 +4832,34 @@ server.registerTool(
       );
     }
     const spanDays = Math.round((toDate.getTime() - fromDate.getTime()) / DAY_MS);
-    if (spanDays > FUTURES_HISTORY_MAX_RANGE_DAYS) {
+    const maxDays = isSettlementCurveFamily(instrument)
+      ? SETTLEMENT_HISTORY_MAX_RANGE_DAYS
+      : FUTURES_HISTORY_MAX_RANGE_DAYS;
+    if (spanDays > maxDays) {
       return errorResult(
-        `The range ${from} to ${end} is ${spanDays} days; the API allows at most ${FUTURES_HISTORY_MAX_RANGE_DAYS} days per request. Split it into shorter windows.`,
+        `The range ${from} to ${end} is ${spanDays} days; the API allows at most ${maxDays} days per request. Split it into shorter windows.`,
+      );
+    }
+
+    if (isSettlementCurveFamily(instrument)) {
+      if (!contract_month) {
+        return errorResult(
+          `contract_month is required for ${instrument}: a month (2027-01), quarter (2027-Q1) or year (2027)${instrument === "nbp-gas" ? ", or a season (2027-summer, 2027-winter)" : ""}. opa_get_futures_curve lists the available contracts.`,
+        );
+      }
+      if (instrument === "irish-power" && /summer|winter/.test(contract_month)) {
+        return errorResult(
+          "Irish power has no seasons. Use a month (2027-01), quarter (2027-Q1) or year (2027).",
+        );
+      }
+      if (interval !== "daily") {
+        return errorResult(`${instrument} history is daily only.`);
+      }
+      return settlementHistoryResult(instrument, contract_month, from, end);
+    }
+    if (contract_month && !FUTURES_CONTRACT_MONTH.test(contract_month)) {
+      return errorResult(
+        `contract_month for ${instrument} must be YYYY-MM (e.g. '2026-12').`,
       );
     }
 
