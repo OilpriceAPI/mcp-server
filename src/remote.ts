@@ -653,10 +653,12 @@ export function createRemoteServer(options: RemoteOptions) {
             } catch {
               res.setHeader(
                 "WWW-Authenticate",
-                `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
+                `Bearer error="invalid_token", error_description="Invalid or expired connection. Reconnect OilPriceAPI.", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
               );
               return json(res, 401, {
-                error: "Invalid or expired connection. Reconnect OilPriceAPI.",
+                error: "invalid_token",
+                error_description:
+                  "Invalid or expired connection. Reconnect OilPriceAPI.",
               });
             }
           } else {
@@ -675,10 +677,11 @@ export function createRemoteServer(options: RemoteOptions) {
               } else {
                 res.setHeader(
                   "WWW-Authenticate",
-                  `Bearer resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
+                  `Bearer error="invalid_token", error_description="Invalid or expired connection. Reconnect OilPriceAPI.", resource_metadata="${publicUrl.origin}/.well-known/oauth-protected-resource/mcp"`,
                 );
                 return json(res, 401, {
-                  error:
+                  error: "invalid_token",
+                  error_description:
                     "Invalid or expired connection. Reconnect OilPriceAPI.",
                 });
               }
