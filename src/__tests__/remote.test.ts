@@ -1306,4 +1306,64 @@ describe("Streamable HTTP service", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("includes RFC 6750 error=\"invalid_token\" in WWW-Authenticate for expired or unknown OAuth bearer tokens", async () => {
+    const rejectDashboard = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
+    );
+    const probe = createProbeServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const publicUrl = `https://127.0.0.1:${port}`;
+    const oauth = new PluginOAuth(publicUrl, rejectDashboard as typeof fetch, {
+      backgroundPrune: false,
+    });
+    const server = createRemoteServer({
+      oauth,
+      publicUrl,
+      fetchImpl: rejectDashboard as typeof fetch,
+    });
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      for (const token of [
+        "opa_oa_expired_token_test_123456",
+        "unknown_bearer_token_test",
+      ]) {
+        const res = await fetch(base + "/mcp", {
+          method: "POST",
+          headers: {
+            ...headers,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/list",
+            params: {},
+          }),
+        });
+        expect(res.status).toBe(401);
+        const header = res.headers.get("www-authenticate") ?? "";
+        expect(header).toContain('error="invalid_token"');
+        expect(header).toContain(
+          'error_description="Invalid or expired connection. Reconnect OilPriceAPI."',
+        );
+        expect(header).toContain("/.well-known/oauth-protected-resource/mcp");
+        const body = await res.json();
+        expect(body).toMatchObject({
+          error: "invalid_token",
+          error_description:
+            "Invalid or expired connection. Reconnect OilPriceAPI.",
+        });
+      }
+    } finally {
+      oauth.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
