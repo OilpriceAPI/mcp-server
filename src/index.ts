@@ -442,6 +442,15 @@ interface FuturesLatestContract {
   is_front_month?: boolean;
 }
 
+export interface FuturesCalStrip {
+  label: string;
+  calendar_year: number;
+  average_price: number;
+  months_count: number;
+  start_month?: string;
+  end_month?: string;
+}
+
 // Curve response (GET /v1/futures/{slug}/curve). Top-level object with each
 // contract carrying `contract_month` + `settlement_price`
 // (see Futures::SpreadsCalculationService#futures_curve_analysis).
@@ -452,6 +461,7 @@ interface FuturesCurveData {
   total_contracts?: number;
   front_month?: FuturesCurveContract;
   back_month?: FuturesCurveContract;
+  cal_strips?: FuturesCalStrip[];
   contracts: FuturesCurveContract[];
 }
 
@@ -3093,6 +3103,16 @@ const KEYLESS_TOOL_TEASERS: Record<string, { does: string; example: string }> =
       example:
         "Month: MMM-YY → Settlement $XX.XX (× NN contracts) | Market Structure: contango/backwardation",
     },
+    opa_get_forward_strip: {
+      does: "Returns multi-instrument futures forward strips with Cal+1..Cal+5 calendar strips and monthly contracts in markdown or CSV, preserving each instrument's native currency and unit.",
+      example:
+        "WTI Crude (USD/bbl): Cal+1 $XX.XX · Cal+2 $XX.XX | Natural Gas (USD/MMBtu): Cal+1 $X.XX · Cal+2 $X.XX",
+    },
+    opa_get_upstream_deck: {
+      does: "Returns an upstream A&D and reserve-based lending underwriting price deck combining WTI and Henry Hub Cal+1..Cal+5 strips, basin differentials (Midland, WCS, Waha, HSC), and the Mont Belvieu NGL basket in markdown or CSV.",
+      example:
+        "WTI Cal+1 $XX.XX/bbl · HH Cal+1 $X.XX/MMBtu · Midland vs WTI +$X.XX/bbl · WCS vs WTI -$XX.XX/bbl · NGL Basket $XX.XX/bbl (XX.X% WTI)",
+    },
     opa_get_futures_history: {
       does: "Returns daily, weekly or monthly OHLC history per contract month for Brent, WTI, NYMEX natural gas or ICE Low Sulphur Gas Oil futures over a date range of up to 730 days, with exchange settlement where the API reports one. UK NBP gas and Irish power return daily settlements for one contract, up to 1830 days.",
       example:
@@ -4519,6 +4539,1502 @@ server.registerTool(
         label: `futures/${slug}/curve`,
       }),
     );
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Composite forward strip (opa_get_forward_strip) & upstream underwriting
+// price deck (opa_get_upstream_deck).
+// ---------------------------------------------------------------------------
+
+export const FORWARD_STRIP_LEG_BUDGET_MS = 15_000;
+export const UPSTREAM_DECK_LEG_BUDGET_MS = 15_000;
+
+export const FORWARD_STRIP_CANONICAL_SLUGS = [
+  "wti",
+  "brent",
+  "natural-gas",
+  "gasoil",
+  "ttf-gas",
+  "lng-jkm",
+  "eu-carbon",
+  "uk-carbon",
+] as const;
+
+export type ForwardStripSlug = (typeof FORWARD_STRIP_CANONICAL_SLUGS)[number];
+
+const FORWARD_STRIP_USER_SLUGS = [
+  "wti",
+  "brent",
+  "natural-gas",
+  "gasoil",
+  "ttf",
+  "jkm",
+  "eu-carbon",
+  "uk-carbon",
+] as const;
+
+const FORWARD_STRIP_ALIAS_MAP: Record<string, ForwardStripSlug> = {
+  wti: "wti",
+  cl: "wti",
+  "ice-wti": "wti",
+  "wti-crude": "wti",
+  brent: "brent",
+  bz: "brent",
+  "ice-brent": "brent",
+  "brent-crude": "brent",
+  "natural-gas": "natural-gas",
+  natural_gas: "natural-gas",
+  natgas: "natural-gas",
+  "nat-gas": "natural-gas",
+  ng: "natural-gas",
+  "henry-hub": "natural-gas",
+  henry_hub: "natural-gas",
+  gasoil: "gasoil",
+  g: "gasoil",
+  qs: "gasoil",
+  "ice-gasoil": "gasoil",
+  lsgo: "gasoil",
+  ttf: "ttf-gas",
+  "ttf-gas": "ttf-gas",
+  ttf_gas: "ttf-gas",
+  "dutch-ttf": "ttf-gas",
+  jkm: "lng-jkm",
+  "lng-jkm": "lng-jkm",
+  lng_jkm: "lng-jkm",
+  "jkm-lng": "lng-jkm",
+  "eu-carbon": "eu-carbon",
+  eu_carbon: "eu-carbon",
+  eua: "eu-carbon",
+  "eua-carbon": "eu-carbon",
+  "uk-carbon": "uk-carbon",
+  uk_carbon: "uk-carbon",
+  uka: "uk-carbon",
+  "uka-carbon": "uk-carbon",
+};
+
+const FORWARD_STRIP_DISPLAY_NAMES: Record<ForwardStripSlug, string> = {
+  wti: "WTI Crude",
+  brent: "Brent Crude",
+  "natural-gas": "Natural Gas (Henry Hub)",
+  gasoil: "Gasoil",
+  "ttf-gas": "European TTF Natural Gas",
+  "lng-jkm": "LNG JKM (Asia)",
+  "eu-carbon": "EU Carbon Allowance (EUA)",
+  "uk-carbon": "UK Carbon Allowance (UKA)",
+};
+
+export function resolveForwardStripSlug(input: string): ForwardStripSlug | null {
+  const key = input.trim().toLowerCase().replace(/\s+/g, "-");
+  return FORWARD_STRIP_ALIAS_MAP[key] ?? null;
+}
+
+function csvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Resolve Cal+1..Cal+5 calendar strips from API-provided `cal_strips` when
+ * present, or compute equal-weighted 12-month calendar year averages directly
+ * from `contracts`. Only complete 12-month calendar years (01..12) are emitted.
+ */
+export function computeCalendarStrips(
+  contracts: FuturesCurveContract[],
+  options: { analysisDate?: string; apiCalStrips?: unknown } = {},
+): FuturesCalStrip[] {
+  if (Array.isArray(options.apiCalStrips) && options.apiCalStrips.length > 0) {
+    const valid: FuturesCalStrip[] = [];
+    for (const item of options.apiCalStrips) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const label = typeof row.label === "string" ? row.label.trim() : "";
+      const year =
+        typeof row.calendar_year === "number" &&
+        Number.isInteger(row.calendar_year)
+          ? row.calendar_year
+          : NaN;
+      const avg =
+        typeof row.average_price === "number" &&
+        Number.isFinite(row.average_price)
+          ? row.average_price
+          : NaN;
+      const monthsCount =
+        typeof row.months_count === "number" ? row.months_count : 12;
+      if (
+        label &&
+        Number.isInteger(year) &&
+        Number.isFinite(avg) &&
+        monthsCount === 12
+      ) {
+        valid.push({
+          label,
+          calendar_year: year,
+          average_price: Number(avg.toFixed(4)),
+          months_count: 12,
+          start_month:
+            typeof row.start_month === "string"
+              ? row.start_month
+              : `${year}-01`,
+          end_month:
+            typeof row.end_month === "string" ? row.end_month : `${year}-12`,
+        });
+      }
+    }
+    if (valid.length > 0) {
+      return valid.sort((a, b) => a.calendar_year - b.calendar_year);
+    }
+  }
+
+  const byYear = new Map<number, Map<number, number>>();
+  let earliestYear = Infinity;
+  for (const contract of contracts) {
+    const monthStr =
+      typeof contract?.contract_month === "string"
+        ? contract.contract_month.trim()
+        : "";
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(monthStr);
+    if (!match) continue;
+    const price = contract.settlement_price;
+    if (typeof price !== "number" || !Number.isFinite(price)) continue;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (year < earliestYear) earliestYear = year;
+    let months = byYear.get(year);
+    if (!months) {
+      months = new Map<number, number>();
+      byYear.set(year, months);
+    }
+    months.set(month, price);
+  }
+
+  if (byYear.size === 0 || !Number.isFinite(earliestYear)) return [];
+
+  let baseYear: number;
+  const dateMatch =
+    typeof options.analysisDate === "string"
+      ? /^(\d{4})-/.exec(options.analysisDate.trim())
+      : null;
+  if (dateMatch) {
+    baseYear = Number(dateMatch[1]);
+  } else {
+    const earliestMonths = byYear.get(earliestYear);
+    baseYear =
+      earliestMonths && earliestMonths.size === 12
+        ? earliestYear - 1
+        : earliestYear;
+  }
+
+  const strips: FuturesCalStrip[] = [];
+  for (let offset = 1; offset <= 5; offset++) {
+    const year = baseYear + offset;
+    const months = byYear.get(year);
+    if (!months || months.size !== 12) continue;
+    let sum = 0;
+    for (const price of months.values()) sum += price;
+    strips.push({
+      label: `Cal+${offset}`,
+      calendar_year: year,
+      average_price: Number((sum / 12).toFixed(4)),
+      months_count: 12,
+      start_month: `${year}-01`,
+      end_month: `${year}-12`,
+    });
+  }
+  return strips;
+}
+
+function validCurveContracts(
+  contracts: FuturesCurveContract[] | undefined,
+): FuturesCurveContract[] {
+  if (!Array.isArray(contracts)) return [];
+  return contracts.filter(
+    (c) =>
+      c &&
+      typeof c === "object" &&
+      typeof c.contract_month === "string" &&
+      c.contract_month.trim().length > 0 &&
+      typeof c.settlement_price === "number" &&
+      Number.isFinite(c.settlement_price),
+  );
+}
+
+server.registerTool(
+  "opa_get_forward_strip",
+  {
+    title: "Get Forward Strip",
+    description:
+      "Get multi-instrument futures forward strips with Cal+1..Cal+5 calendar strips and monthly contract settlements in markdown or CSV. Accepts 1-8 futures slugs (wti, brent, natural-gas, gasoil, ttf, jkm, eu-carbon, uk-carbon; aliases such as natgas, eua, uka, ttf-gas, lng-jkm are normalized). Preserves each instrument's native currency and unit without FX conversion and degrades gracefully when one leg times out or fails. " +
+      ACCOUNT_ENTITLEMENT_GUIDANCE,
+    inputSchema: {
+      commodities: z
+        .array(z.string().trim().min(1).max(40))
+        .min(1)
+        .max(8)
+        .default(["wti", "natural-gas"])
+        .describe(
+          "1-8 futures instrument slugs: wti, brent, natural-gas, gasoil, ttf, jkm, eu-carbon, uk-carbon (aliases like natgas, eua, uka accepted; default: ['wti', 'natural-gas']).",
+        ),
+      horizon_months: z
+        .number()
+        .int()
+        .min(1)
+        .max(60)
+        .default(36)
+        .describe(
+          "Maximum number of monthly contracts returned per instrument (1-60, default: 36).",
+        ),
+      format: z
+        .enum(["markdown", "csv"])
+        .default("markdown")
+        .describe(
+          "Output format: markdown (default) or csv (header: commodity,contract_month,price,currency,unit,type).",
+        ),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+  },
+  async ({
+    commodities = ["wti", "natural-gas"],
+    horizon_months = 36,
+    format = "markdown",
+  }) => {
+    if (!getApiKey()) return keylessTeaserResult("opa_get_forward_strip");
+
+    const slugs: ForwardStripSlug[] = [];
+    const seen = new Set<ForwardStripSlug>();
+    const invalid: string[] = [];
+
+    for (const raw of commodities) {
+      const resolved = resolveForwardStripSlug(raw);
+      if (!resolved) {
+        invalid.push(raw);
+        continue;
+      }
+      if (!seen.has(resolved)) {
+        seen.add(resolved);
+        slugs.push(resolved);
+      }
+    }
+
+    if (invalid.length > 0) {
+      return errorResult(
+        `Unrecognized futures slug(s): ${invalid.join(", ")}. Supported slugs: ${FORWARD_STRIP_USER_SLUGS.join(", ")} (aliases: natgas, eua, uka, ttf-gas, lng-jkm).`,
+      );
+    }
+
+    const legResults = await Promise.all(
+      slugs.map(async (slug) => {
+        try {
+          const outcome = await requestApi<FuturesCurveData>(
+            `/v1/futures/${slug}/curve`,
+            undefined,
+            {
+              budgetMs: FORWARD_STRIP_LEG_BUDGET_MS,
+              retryServerErrors: false,
+            },
+          );
+          return {
+            slug,
+            outcome,
+            timeoutError: null as ApiTimeoutError | null,
+          };
+        } catch (error) {
+          if (error instanceof ApiTimeoutError && error.reason === "timeout") {
+            return { slug, outcome: null, timeoutError: error };
+          }
+          throw error;
+        }
+      }),
+    );
+
+    interface LoadedForwardStripLeg {
+      slug: ForwardStripSlug;
+      name: string;
+      basis: FuturesQuoteBasis | undefined;
+      responseCurrency: string | undefined;
+      currency: string;
+      unit: string;
+      analysisDate: string | undefined;
+      curveType: string | undefined;
+      calStrips: FuturesCalStrip[];
+      monthlyContracts: FuturesCurveContract[];
+      totalContracts: number;
+      outcome: ApiRequestOutcome<FuturesCurveData>;
+    }
+
+    const loaded: LoadedForwardStripLeg[] = [];
+    const unavailable: string[] = [];
+
+    for (const leg of legResults) {
+      const label = `${FORWARD_STRIP_DISPLAY_NAMES[leg.slug]} (${leg.slug})`;
+      if (leg.timeoutError) {
+        unavailable.push(`${label}: ${leg.timeoutError.message}`);
+        continue;
+      }
+      if (!leg.outcome || !leg.outcome.data) {
+        unavailable.push(
+          `${label}: ${
+            leg.outcome
+              ? describeRequestFailure(`Forward curve for ${label}`, leg.outcome)
+              : "No response received."
+          }`,
+        );
+        continue;
+      }
+      const response = leg.outcome.data;
+      const contracts = validCurveContracts(response.contracts);
+      if (contracts.length === 0) {
+        unavailable.push(
+          `${label}: ${describeUnavailable(
+            `Forward curve for ${label}`,
+            leg.outcome,
+            `No forward curve contracts returned for ${label}.`,
+          )}`,
+        );
+        continue;
+      }
+
+      const basis = FUTURES_INSTRUMENT_QUOTE[leg.slug];
+      const topCurrency =
+        "currency" in response && typeof response.currency === "string"
+          ? response.currency
+          : undefined;
+      const firstCurrency =
+        "currency" in contracts[0] && typeof contracts[0].currency === "string"
+          ? contracts[0].currency
+          : undefined;
+      const responseCurrency = topCurrency ?? firstCurrency;
+      const analysisDate =
+        "analysis_date" in response && typeof response.analysis_date === "string"
+          ? response.analysis_date
+          : undefined;
+      const curveType =
+        "curve_type" in response && typeof response.curve_type === "string"
+          ? response.curve_type
+          : undefined;
+      const apiCalStrips =
+        "cal_strips" in response ? response.cal_strips : undefined;
+
+      const calStrips = computeCalendarStrips(contracts, {
+        analysisDate,
+        apiCalStrips,
+      });
+
+      loaded.push({
+        slug: leg.slug,
+        name: FORWARD_STRIP_DISPLAY_NAMES[leg.slug],
+        basis,
+        responseCurrency,
+        currency: responseCurrency ?? basis?.currency ?? NOT_REPORTED,
+        unit: basis?.unit ?? NOT_REPORTED,
+        analysisDate,
+        curveType,
+        calStrips,
+        monthlyContracts: contracts.slice(0, horizon_months),
+        totalContracts: contracts.length,
+        outcome: leg.outcome,
+      });
+    }
+
+    if (loaded.length === 0) {
+      return errorResult(unavailable.join("\n"));
+    }
+
+    if (format === "csv") {
+      const rows = ["commodity,contract_month,price,currency,unit,type"];
+      for (const leg of loaded) {
+        for (const contract of leg.monthlyContracts) {
+          const rowCurrency =
+            ("currency" in contract && typeof contract.currency === "string"
+              ? contract.currency
+              : undefined) ?? leg.currency;
+          rows.push(
+            [
+              csvCell(leg.slug),
+              csvCell(contract.contract_month),
+              contract.settlement_price.toFixed(4),
+              csvCell(rowCurrency),
+              csvCell(leg.unit),
+              "monthly",
+            ].join(","),
+          );
+        }
+        for (const strip of leg.calStrips) {
+          rows.push(
+            [
+              csvCell(leg.slug),
+              csvCell(strip.label),
+              strip.average_price.toFixed(4),
+              csvCell(leg.currency),
+              csvCell(leg.unit),
+              "cal_strip",
+            ].join(","),
+          );
+        }
+      }
+      if (unavailable.length > 0) {
+        rows.push("");
+        for (const note of unavailable) {
+          rows.push(`# Not included: ${note}`);
+        }
+      }
+      return textResult(rows.join("\n"));
+    }
+
+    const lines: string[] = [
+      `# Futures Forward Strip${unavailable.length > 0 ? " (partial)" : ""}`,
+      "",
+    ];
+
+    for (const leg of loaded) {
+      lines.push(`## ${leg.name} (\`${leg.slug}\`)`);
+      const basisNote = `${describeQuoteBasis(leg.responseCurrency, leg.basis)}. No currency conversion is applied.`;
+      lines.push(
+        leg.analysisDate
+          ? `_${basisNote} Analysis date: ${leg.analysisDate}._`
+          : `_${basisNote}_`,
+      );
+      lines.push("");
+
+      lines.push("### Calendar Strips (Cal+1..Cal+5)");
+      if (leg.calStrips.length > 0) {
+        lines.push("| Strip | Calendar Year | Average | Window |");
+        lines.push("|-------|---------------|---------|--------|");
+        for (const strip of leg.calStrips) {
+          const windowLabel =
+            strip.start_month && strip.end_month
+              ? `${strip.start_month} to ${strip.end_month}`
+              : `${strip.calendar_year}-01 to ${strip.calendar_year}-12`;
+          lines.push(
+            `| ${strip.label} | ${strip.calendar_year} | ${formatFuturesPrice(strip.average_price, leg.responseCurrency, leg.basis)} | ${windowLabel} |`,
+          );
+        }
+      } else {
+        lines.push(
+          "_No complete 12-month calendar years available in the returned curve._",
+        );
+      }
+      lines.push("");
+
+      const capNote =
+        leg.totalContracts > leg.monthlyContracts.length
+          ? ` (showing first ${leg.monthlyContracts.length} of ${leg.totalContracts} contracts; horizon_months=${horizon_months})`
+          : ` (${leg.monthlyContracts.length} contracts)`;
+      lines.push(`### Monthly Strip${capNote}`);
+      lines.push("| Month | Settlement |");
+      lines.push("|-------|------------|");
+      for (const c of leg.monthlyContracts) {
+        const rowCurrency =
+          "currency" in c && typeof c.currency === "string"
+            ? c.currency
+            : leg.responseCurrency;
+        lines.push(
+          `| ${c.contract_month} | ${formatFuturesPrice(c.settlement_price, rowCurrency, leg.basis)} |`,
+        );
+      }
+
+      if (leg.monthlyContracts.length >= 2) {
+        const front = leg.monthlyContracts[0].settlement_price;
+        const back =
+          leg.monthlyContracts[leg.monthlyContracts.length - 1]
+            .settlement_price;
+        const structure =
+          leg.curveType ?? (front > back ? "backwardation" : "contango");
+        lines.push("");
+        lines.push(
+          `**Market Structure**: ${structure} (front ${formatFuturesPrice(front, leg.responseCurrency, leg.basis)} vs back ${formatFuturesPrice(back, leg.responseCurrency, leg.basis)})`,
+        );
+      }
+      lines.push("");
+    }
+
+    if (unavailable.length > 0) {
+      lines.push("## Not included");
+      lines.push("");
+      for (const note of unavailable) {
+        lines.push(`- ${note}`);
+      }
+      lines.push("");
+    }
+
+    lines.push("_Data from [OilPriceAPI](https://oilpriceapi.com)_");
+
+    let text = lines.join("\n");
+    if (loaded.length === 1) {
+      text = await appendResponseProvenance(text, loaded[0].outcome, {
+        auditReceipt: true,
+        label: `futures/${loaded[0].slug}/curve`,
+      });
+    } else {
+      const firstNotice = loaded
+        .map((leg) => extractBillingNotice(leg.outcome.headers))
+        .find((notice) => notice !== null);
+      if (firstNotice) {
+        text = `${text}\n\n${formatBillingNotice(firstNotice)}`;
+      }
+    }
+
+    return textResult(text);
+  },
+);
+
+export const UPSTREAM_DECK_SPOT_CODES = [
+  "WTI_USD",
+  "NATURAL_GAS_USD",
+  "WTI_MIDLAND_USD",
+  "WCS_CRUDE_USD",
+  "NATURAL_GAS_WAHA_USD",
+  "NATURAL_GAS_HSC_USD",
+  "PROPANE_MONT_BELVIEU_USD",
+  "ETHANE_MONT_BELVIEU_USD",
+  "NORMAL_BUTANE_MONT_BELVIEU_USD",
+  "ISOBUTANE_MONT_BELVIEU_USD",
+  "NATURAL_GASOLINE_MONT_BELVIEU_USD",
+  "NGL_BASKET_USD",
+  "NGL_BASKET_PCT_WTI",
+] as const;
+
+interface SpotQuoteEntry {
+  price: number;
+  currency?: string;
+  unit?: string;
+  updated_at?: string;
+}
+
+interface UpstreamDeckCurveSection {
+  analysisDate?: string;
+  curveType?: string;
+  currency: string;
+  unit: string;
+  basis: FuturesQuoteBasis;
+  calStrips: FuturesCalStrip[];
+  contracts: FuturesCurveContract[];
+}
+
+interface UpstreamDeckDifferentialRow {
+  label: string;
+  hubCode: string;
+  benchmarkCode: string;
+  hubPrice: number | null;
+  benchmarkPrice: number | null;
+  spread: number | null;
+  unit: string;
+}
+
+interface UpstreamDeckNglComponentRow {
+  label: string;
+  code: string;
+  perGal: number | null;
+  perBbl: number | null;
+}
+
+interface UpstreamDeckModel {
+  source: "bundle" | "fallback";
+  asOf?: string;
+  wti: UpstreamDeckCurveSection | null;
+  naturalGas: UpstreamDeckCurveSection | null;
+  differentials: UpstreamDeckDifferentialRow[];
+  nglComponents: UpstreamDeckNglComponentRow[];
+  nglBasketPerGal: number | null;
+  nglBasketPerBbl: number | null;
+  nglBasketPctWti: number | null;
+  unavailable: string[];
+}
+
+const GALLONS_PER_BARREL = 42;
+
+const NGL_COMPONENT_SPECS: ReadonlyArray<{ label: string; code: string }> = [
+  { label: "Propane (Mont Belvieu)", code: "PROPANE_MONT_BELVIEU_USD" },
+  { label: "Ethane (Mont Belvieu)", code: "ETHANE_MONT_BELVIEU_USD" },
+  {
+    label: "Normal Butane (Mont Belvieu)",
+    code: "NORMAL_BUTANE_MONT_BELVIEU_USD",
+  },
+  { label: "Isobutane (Mont Belvieu)", code: "ISOBUTANE_MONT_BELVIEU_USD" },
+  {
+    label: "Natural Gasoline (Mont Belvieu)",
+    code: "NATURAL_GASOLINE_MONT_BELVIEU_USD",
+  },
+];
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseCurveSection(
+  raw: unknown,
+  slug: "wti" | "natural-gas",
+): UpstreamDeckCurveSection | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+  const contracts = validCurveContracts(
+    obj.contracts as FuturesCurveContract[] | undefined,
+  );
+  const analysisDate =
+    typeof obj.analysis_date === "string" ? obj.analysis_date : undefined;
+  const curveType =
+    typeof obj.curve_type === "string" ? obj.curve_type : undefined;
+  const calStrips = computeCalendarStrips(contracts, {
+    analysisDate,
+    apiCalStrips: obj.cal_strips,
+  });
+  if (contracts.length === 0 && calStrips.length === 0) return null;
+
+  const basis = FUTURES_INSTRUMENT_QUOTE[slug];
+  const responseCurrency =
+    (typeof obj.currency === "string" ? obj.currency : undefined) ??
+    (contracts[0] &&
+    "currency" in contracts[0] &&
+    typeof contracts[0].currency === "string"
+      ? contracts[0].currency
+      : undefined);
+
+  return {
+    analysisDate,
+    curveType,
+    currency: responseCurrency ?? basis.currency,
+    unit: basis.unit,
+    basis,
+    calStrips,
+    contracts,
+  };
+}
+
+function extractSpotPriceMap(raw: unknown): Map<string, SpotQuoteEntry> {
+  const map = new Map<string, SpotQuoteEntry>();
+  const addEntry = (codeRaw: unknown, itemRaw: unknown) => {
+    const item = asRecord(itemRaw);
+    const code =
+      typeof codeRaw === "string" && codeRaw.trim()
+        ? codeRaw.trim().toUpperCase()
+        : item && typeof item.code === "string" && item.code.trim()
+          ? item.code.trim().toUpperCase()
+          : "";
+    if (!code) return;
+    const price = item ? finiteNumber(item.price) : finiteNumber(itemRaw);
+    if (price === null) return;
+    map.set(code, {
+      price,
+      currency:
+        item && typeof item.currency === "string" ? item.currency : undefined,
+      unit: item && typeof item.unit === "string" ? item.unit : undefined,
+      updated_at:
+        item && typeof item.updated_at === "string"
+          ? item.updated_at
+          : item && typeof item.created_at === "string"
+            ? item.created_at
+            : undefined,
+    });
+  };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) addEntry(undefined, item);
+    return map;
+  }
+
+  const obj = asRecord(raw);
+  if (!obj) return map;
+
+  if (Array.isArray(obj.prices)) {
+    for (const item of obj.prices) addEntry(undefined, item);
+    return map;
+  }
+
+  const nestedPrices = asRecord(obj.prices);
+  if (nestedPrices) {
+    for (const [key, value] of Object.entries(nestedPrices)) {
+      addEntry(key, value);
+    }
+    return map;
+  }
+
+  if (typeof obj.code === "string" && finiteNumber(obj.price) !== null) {
+    addEntry(obj.code, obj);
+    return map;
+  }
+
+  for (const [key, value] of Object.entries(obj)) {
+    if (/^[A-Z0-9_]+$/i.test(key)) {
+      addEntry(key, value);
+    }
+  }
+  return map;
+}
+
+function lookupSpot(
+  map: Map<string, SpotQuoteEntry>,
+  codes: string[],
+): SpotQuoteEntry | undefined {
+  for (const code of codes) {
+    const hit = map.get(code.toUpperCase());
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function isBarrelUnit(unit: string | undefined): boolean {
+  return typeof unit === "string" && /\b(bbl|barrel|barrels)\b/i.test(unit);
+}
+
+function isGallonUnit(unit: string | undefined): boolean {
+  return typeof unit === "string" && /\b(gal|gallon|gallons)\b/i.test(unit);
+}
+
+function buildDifferentials(
+  spotMap: Map<string, SpotQuoteEntry>,
+  bundleDiffsRaw: unknown,
+): UpstreamDeckDifferentialRow[] {
+  const diffLookup = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(bundleDiffsRaw)) {
+    for (const item of bundleDiffsRaw) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      const key = String(rec.key ?? rec.id ?? rec.name ?? rec.label ?? "")
+        .trim()
+        .toLowerCase();
+      if (key) diffLookup.set(key, rec);
+    }
+  } else {
+    const rec = asRecord(bundleDiffsRaw);
+    if (rec) {
+      for (const [k, v] of Object.entries(rec)) {
+        const entry = asRecord(v);
+        if (entry) diffLookup.set(k.trim().toLowerCase(), entry);
+      }
+    }
+  }
+
+  const specs: Array<{
+    label: string;
+    bundleKeys: string[];
+    hubCodes: string[];
+    benchmarkCodes: string[];
+    unit: string;
+  }> = [
+    {
+      label: "Midland vs WTI",
+      bundleKeys: ["midland_vs_wti", "midland", "midland vs wti"],
+      hubCodes: ["WTI_MIDLAND_USD"],
+      benchmarkCodes: ["WTI_USD"],
+      unit: "USD/bbl",
+    },
+    {
+      label: "WCS vs WTI",
+      bundleKeys: ["wcs_vs_wti", "wcs", "wcs vs wti"],
+      hubCodes: ["WCS_CRUDE_USD"],
+      benchmarkCodes: ["WTI_USD"],
+      unit: "USD/bbl",
+    },
+    {
+      label: "Waha vs HH",
+      bundleKeys: ["waha_vs_hh", "waha_vs_henry_hub", "waha", "waha vs hh"],
+      hubCodes: ["NATURAL_GAS_WAHA_USD", "NATURAL_GAS_WAHA"],
+      benchmarkCodes: ["NATURAL_GAS_USD"],
+      unit: "USD/MMBtu",
+    },
+    {
+      label: "HSC vs HH",
+      bundleKeys: ["hsc_vs_hh", "hsc_vs_henry_hub", "hsc", "hsc vs hh"],
+      hubCodes: ["NATURAL_GAS_HSC_USD"],
+      benchmarkCodes: ["NATURAL_GAS_USD"],
+      unit: "USD/MMBtu",
+    },
+  ];
+
+  return specs.map((spec) => {
+    let pre: Record<string, unknown> | undefined;
+    for (const key of spec.bundleKeys) {
+      pre = diffLookup.get(key);
+      if (pre) break;
+    }
+    const spotHub = lookupSpot(spotMap, spec.hubCodes);
+    const spotBench = lookupSpot(spotMap, spec.benchmarkCodes);
+
+    const hubPrice =
+      finiteNumber(pre?.hub_price ?? pre?.spot_price ?? pre?.price) ??
+      spotHub?.price ??
+      null;
+    const benchmarkPrice =
+      finiteNumber(pre?.benchmark_price ?? pre?.benchmark) ??
+      spotBench?.price ??
+      null;
+    const preSpread = finiteNumber(
+      pre?.spread ?? pre?.differential ?? pre?.value,
+    );
+    const spread =
+      preSpread ??
+      (hubPrice !== null && benchmarkPrice !== null
+        ? Number((hubPrice - benchmarkPrice).toFixed(4))
+        : null);
+
+    return {
+      label: spec.label,
+      hubCode: spec.hubCodes[0],
+      benchmarkCode: spec.benchmarkCodes[0],
+      hubPrice,
+      benchmarkPrice,
+      spread,
+      unit: typeof pre?.unit === "string" ? pre.unit : spec.unit,
+    };
+  });
+}
+
+function buildNglSection(
+  spotMap: Map<string, SpotQuoteEntry>,
+  bundleNglRaw: unknown,
+  wtiFrontPrice: number | null,
+): {
+  components: UpstreamDeckNglComponentRow[];
+  basketPerGal: number | null;
+  basketPerBbl: number | null;
+  basketPctWti: number | null;
+} {
+  const bundleNgl = asRecord(bundleNglRaw);
+  const componentMap = new Map<string, SpotQuoteEntry>(spotMap);
+  if (bundleNgl && bundleNgl.components) {
+    for (const [k, v] of extractSpotPriceMap(bundleNgl.components)) {
+      componentMap.set(k, v);
+    }
+  }
+
+  const components: UpstreamDeckNglComponentRow[] = NGL_COMPONENT_SPECS.map(
+    (spec) => {
+      const entry = componentMap.get(spec.code);
+      if (!entry) {
+        return {
+          label: spec.label,
+          code: spec.code,
+          perGal: null,
+          perBbl: null,
+        };
+      }
+      if (isBarrelUnit(entry.unit)) {
+        return {
+          label: spec.label,
+          code: spec.code,
+          perGal: Number((entry.price / GALLONS_PER_BARREL).toFixed(4)),
+          perBbl: Number(entry.price.toFixed(4)),
+        };
+      }
+      return {
+        label: spec.label,
+        code: spec.code,
+        perGal: Number(entry.price.toFixed(4)),
+        perBbl: Number((entry.price * GALLONS_PER_BARREL).toFixed(4)),
+      };
+    },
+  );
+
+  let basketPerGal = finiteNumber(
+    bundleNgl?.price_per_gal ??
+      bundleNgl?.per_gal ??
+      bundleNgl?.usd_per_gal ??
+      bundleNgl?.basket_per_gal,
+  );
+  let basketPerBbl = finiteNumber(
+    bundleNgl?.price_per_bbl ??
+      bundleNgl?.per_bbl ??
+      bundleNgl?.usd_per_bbl ??
+      bundleNgl?.basket_per_bbl,
+  );
+  let basketPctWti = finiteNumber(
+    bundleNgl?.pct_of_wti ??
+      bundleNgl?.pct_wti ??
+      bundleNgl?.percent_of_wti,
+  );
+
+  const basketSpot = spotMap.get("NGL_BASKET_USD");
+  if (basketSpot) {
+    if (isGallonUnit(basketSpot.unit)) {
+      basketPerGal ??= Number(basketSpot.price.toFixed(4));
+      basketPerBbl ??= Number(
+        (basketSpot.price * GALLONS_PER_BARREL).toFixed(4),
+      );
+    } else if (isBarrelUnit(basketSpot.unit)) {
+      basketPerBbl ??= Number(basketSpot.price.toFixed(4));
+      basketPerGal ??= Number(
+        (basketSpot.price / GALLONS_PER_BARREL).toFixed(4),
+      );
+    } else if (basketSpot.price <= 5) {
+      basketPerGal ??= Number(basketSpot.price.toFixed(4));
+      basketPerBbl ??= Number(
+        (basketSpot.price * GALLONS_PER_BARREL).toFixed(4),
+      );
+    } else {
+      basketPerBbl ??= Number(basketSpot.price.toFixed(4));
+      basketPerGal ??= Number(
+        (basketSpot.price / GALLONS_PER_BARREL).toFixed(4),
+      );
+    }
+  }
+
+  if (basketPerGal !== null && basketPerBbl === null) {
+    basketPerBbl = Number((basketPerGal * GALLONS_PER_BARREL).toFixed(4));
+  } else if (basketPerBbl !== null && basketPerGal === null) {
+    basketPerGal = Number((basketPerBbl / GALLONS_PER_BARREL).toFixed(4));
+  }
+
+  const pctSpot = spotMap.get("NGL_BASKET_PCT_WTI");
+  if (basketPctWti === null && pctSpot) {
+    basketPctWti = Number(pctSpot.price.toFixed(2));
+  }
+
+  const wtiSpot = spotMap.get("WTI_USD")?.price ?? wtiFrontPrice;
+  if (
+    basketPctWti === null &&
+    basketPerBbl !== null &&
+    wtiSpot !== null &&
+    wtiSpot > 0
+  ) {
+    basketPctWti = Number(((basketPerBbl / wtiSpot) * 100).toFixed(2));
+  }
+
+  return { components, basketPerGal, basketPerBbl, basketPctWti };
+}
+
+function normalizeUpstreamDeckFromBundle(
+  rawBody: Record<string, unknown>,
+): UpstreamDeckModel | null {
+  const unwrapped = asRecord(unwrapSuccessData(rawBody)) ?? rawBody;
+  const curvesObj = asRecord(unwrapped.curves);
+  const wtiRaw = unwrapped.wti_curve ?? curvesObj?.wti ?? unwrapped.wti;
+  const ngRaw =
+    unwrapped.natural_gas_curve ??
+    unwrapped.henry_hub_curve ??
+    curvesObj?.["natural-gas"] ??
+    curvesObj?.natural_gas ??
+    curvesObj?.henry_hub ??
+    unwrapped.natural_gas ??
+    unwrapped.henry_hub;
+
+  const wti = parseCurveSection(wtiRaw, "wti");
+  const naturalGas = parseCurveSection(ngRaw, "natural-gas");
+  const spotMap = extractSpotPriceMap(
+    unwrapped.spot_prices ?? unwrapped.prices ?? unwrapped.benchmarks ?? {},
+  );
+  const differentials = buildDifferentials(
+    spotMap,
+    unwrapped.differentials ?? unwrapped.basin_differentials,
+  );
+  const wtiFront = wti?.contracts[0]?.settlement_price ?? null;
+  const ngl = buildNglSection(
+    spotMap,
+    unwrapped.ngl_basket ?? unwrapped.ngl ?? unwrapped.mont_belvieu_ngl,
+    wtiFront,
+  );
+
+  const hasAnyData =
+    wti !== null ||
+    naturalGas !== null ||
+    differentials.some((d) => d.spread !== null || d.hubPrice !== null) ||
+    ngl.basketPerBbl !== null ||
+    ngl.basketPerGal !== null ||
+    ngl.components.some((c) => c.perGal !== null);
+
+  if (!hasAnyData) return null;
+
+  const asOf =
+    (typeof unwrapped.as_of === "string" ? unwrapped.as_of : undefined) ??
+    (typeof unwrapped.updated_at === "string"
+      ? unwrapped.updated_at
+      : undefined) ??
+    (typeof unwrapped.generated_at === "string"
+      ? unwrapped.generated_at
+      : undefined) ??
+    wti?.analysisDate ??
+    naturalGas?.analysisDate;
+
+  return {
+    source: "bundle",
+    asOf,
+    wti,
+    naturalGas,
+    differentials,
+    nglComponents: ngl.components,
+    nglBasketPerGal: ngl.basketPerGal,
+    nglBasketPerBbl: ngl.basketPerBbl,
+    nglBasketPctWti: ngl.basketPctWti,
+    unavailable: [],
+  };
+}
+
+function formatUsdSigned(value: number): string {
+  const sign = value >= 0 ? "+" : "-";
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+function formatUpstreamDeckMarkdown(
+  model: UpstreamDeckModel,
+  horizonMonths: number,
+): string {
+  const lines: string[] = [
+    `# Upstream Price Deck (A&D / RBL Underwriting)${model.unavailable.length > 0 ? " (partial)" : ""}`,
+    "",
+  ];
+  const metaParts: string[] = [];
+  if (model.asOf) metaParts.push(`As of ${model.asOf}`);
+  metaParts.push(
+    model.source === "bundle"
+      ? "Source: /v1/bundles/upstream-strip"
+      : "Source: parallel fallback (WTI & Henry Hub curves + spot benchmarks)",
+  );
+  metaParts.push(`Horizon: up to ${horizonMonths} months`);
+  lines.push(`_${metaParts.join(" · ")}_`);
+  lines.push("");
+
+  // 1. Calendar Strips (Cal+1..Cal+5)
+  lines.push("## Benchmark Calendar Strips (Cal+1..Cal+5)");
+  const wtiStripByYear = new Map(
+    (model.wti?.calStrips ?? []).map((s) => [s.calendar_year, s]),
+  );
+  const ngStripByYear = new Map(
+    (model.naturalGas?.calStrips ?? []).map((s) => [s.calendar_year, s]),
+  );
+  const years = [...new Set([...wtiStripByYear.keys(), ...ngStripByYear.keys()])].sort(
+    (a, b) => a - b,
+  );
+  if (years.length > 0) {
+    lines.push(
+      "| Strip | Calendar Year | WTI Crude (USD/bbl) | Henry Hub Gas (USD/MMBtu) |",
+    );
+    lines.push(
+      "|-------|---------------|---------------------|---------------------------|",
+    );
+    for (const year of years) {
+      const wStrip = wtiStripByYear.get(year);
+      const nStrip = ngStripByYear.get(year);
+      const label = wStrip?.label ?? nStrip?.label ?? String(year);
+      const wCell = wStrip
+        ? formatFuturesPrice(
+            wStrip.average_price,
+            model.wti?.currency,
+            model.wti?.basis,
+          )
+        : NOT_REPORTED;
+      const nCell = nStrip
+        ? formatFuturesPrice(
+            nStrip.average_price,
+            model.naturalGas?.currency,
+            model.naturalGas?.basis,
+          )
+        : NOT_REPORTED;
+      lines.push(`| ${label} | ${year} | ${wCell} | ${nCell} |`);
+    }
+  } else {
+    lines.push(
+      "_No complete 12-month calendar strips available in the returned curves._",
+    );
+  }
+  lines.push("");
+
+  // 2. Monthly Strip Summary
+  lines.push("## Monthly Forward Strip Summary");
+  const curveSections: Array<{
+    title: string;
+    section: UpstreamDeckCurveSection | null;
+  }> = [
+    { title: "WTI Crude (USD/bbl)", section: model.wti },
+    { title: "Henry Hub Natural Gas (USD/MMBtu)", section: model.naturalGas },
+  ];
+  for (const { title, section } of curveSections) {
+    lines.push(`### ${title}`);
+    if (!section || section.contracts.length === 0) {
+      lines.push(`- Monthly forward strip: ${NOT_REPORTED}`);
+      lines.push("");
+      continue;
+    }
+    const sliced = section.contracts.slice(0, horizonMonths);
+    const front = sliced[0];
+    const back = sliced[sliced.length - 1];
+    const structure =
+      section.curveType ??
+      (sliced.length >= 2
+        ? front.settlement_price > back.settlement_price
+          ? "backwardation"
+          : "contango"
+        : NOT_REPORTED);
+    lines.push(
+      `- **Contracts shown**: ${sliced.length} of ${section.contracts.length} · **Front (${front.contract_month})**: ${formatFuturesPrice(front.settlement_price, section.currency, section.basis)} · **Back (${back.contract_month})**: ${formatFuturesPrice(back.settlement_price, section.currency, section.basis)} · **Structure**: ${structure}`,
+    );
+    lines.push("");
+    lines.push("| Month | Settlement |");
+    lines.push("|-------|------------|");
+    for (const c of sliced) {
+      lines.push(
+        `| ${c.contract_month} | ${formatFuturesPrice(c.settlement_price, section.currency, section.basis)} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  // 3. Basin Differentials
+  lines.push("## Basin Differentials");
+  lines.push("| Differential | Hub Spot | Benchmark | Spread | Unit |");
+  lines.push("|--------------|----------|-----------|--------|------|");
+  for (const d of model.differentials) {
+    const hubCell =
+      d.hubPrice !== null ? `$${d.hubPrice.toFixed(2)}` : NOT_REPORTED;
+    const benchCell =
+      d.benchmarkPrice !== null
+        ? `$${d.benchmarkPrice.toFixed(2)}`
+        : NOT_REPORTED;
+    const spreadCell =
+      d.spread !== null ? formatUsdSigned(d.spread) : NOT_REPORTED;
+    lines.push(
+      `| ${d.label} | ${hubCell} | ${benchCell} | ${spreadCell} | ${d.unit} |`,
+    );
+  }
+  lines.push("");
+
+  // 4. Mont Belvieu NGL Basket
+  lines.push("## Mont Belvieu NGL Basket");
+  lines.push(
+    `- **NGL Basket ($/gal)**: ${model.nglBasketPerGal !== null ? `$${model.nglBasketPerGal.toFixed(4)}/gal` : NOT_REPORTED}`,
+  );
+  lines.push(
+    `- **NGL Basket ($/bbl)**: ${model.nglBasketPerBbl !== null ? `$${model.nglBasketPerBbl.toFixed(2)}/bbl` : NOT_REPORTED}`,
+  );
+  lines.push(
+    `- **NGL Basket (% of WTI)**: ${model.nglBasketPctWti !== null ? `${model.nglBasketPctWti.toFixed(2)}%` : NOT_REPORTED}`,
+  );
+  lines.push("");
+  lines.push("| Component | Code | $/gal | $/bbl |");
+  lines.push("|-----------|------|-------|-------|");
+  for (const c of model.nglComponents) {
+    const galCell = c.perGal !== null ? `$${c.perGal.toFixed(4)}` : NOT_REPORTED;
+    const bblCell = c.perBbl !== null ? `$${c.perBbl.toFixed(2)}` : NOT_REPORTED;
+    lines.push(`| ${c.label} | \`${c.code}\` | ${galCell} | ${bblCell} |`);
+  }
+  lines.push("");
+
+  if (model.unavailable.length > 0) {
+    lines.push("## Not included");
+    lines.push("");
+    for (const note of model.unavailable) {
+      lines.push(`- ${note}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("_Data from [OilPriceAPI](https://oilpriceapi.com)_");
+  return lines.join("\n");
+}
+
+function formatUpstreamDeckCsv(
+  model: UpstreamDeckModel,
+  horizonMonths: number,
+): string {
+  const rows = ["section,item,period,value,currency,unit"];
+
+  const emitCurve = (
+    slug: "wti" | "natural-gas",
+    section: UpstreamDeckCurveSection | null,
+  ) => {
+    if (!section) return;
+    for (const strip of section.calStrips) {
+      rows.push(
+        [
+          "cal_strip",
+          csvCell(slug),
+          csvCell(strip.label),
+          strip.average_price.toFixed(4),
+          csvCell(section.currency),
+          csvCell(section.unit),
+        ].join(","),
+      );
+    }
+    for (const c of section.contracts.slice(0, horizonMonths)) {
+      rows.push(
+        [
+          "monthly_strip",
+          csvCell(slug),
+          csvCell(c.contract_month),
+          c.settlement_price.toFixed(4),
+          csvCell(section.currency),
+          csvCell(section.unit),
+        ].join(","),
+      );
+    }
+  };
+
+  emitCurve("wti", model.wti);
+  emitCurve("natural-gas", model.naturalGas);
+
+  for (const d of model.differentials) {
+    rows.push(
+      [
+        "differential",
+        csvCell(d.label),
+        "spot",
+        d.spread !== null ? d.spread.toFixed(4) : NOT_REPORTED,
+        "USD",
+        csvCell(d.unit.replace(/^USD\//i, "")),
+      ].join(","),
+    );
+  }
+
+  for (const c of model.nglComponents) {
+    rows.push(
+      [
+        "ngl_component",
+        csvCell(c.label),
+        "spot_gal",
+        c.perGal !== null ? c.perGal.toFixed(4) : NOT_REPORTED,
+        "USD",
+        "gal",
+      ].join(","),
+    );
+    rows.push(
+      [
+        "ngl_component",
+        csvCell(c.label),
+        "spot_bbl",
+        c.perBbl !== null ? c.perBbl.toFixed(4) : NOT_REPORTED,
+        "USD",
+        "bbl",
+      ].join(","),
+    );
+  }
+
+  rows.push(
+    [
+      "ngl_basket",
+      "Mont Belvieu NGL Basket",
+      "spot_gal",
+      model.nglBasketPerGal !== null
+        ? model.nglBasketPerGal.toFixed(4)
+        : NOT_REPORTED,
+      "USD",
+      "gal",
+    ].join(","),
+  );
+  rows.push(
+    [
+      "ngl_basket",
+      "Mont Belvieu NGL Basket",
+      "spot_bbl",
+      model.nglBasketPerBbl !== null
+        ? model.nglBasketPerBbl.toFixed(4)
+        : NOT_REPORTED,
+      "USD",
+      "bbl",
+    ].join(","),
+  );
+  rows.push(
+    [
+      "ngl_basket",
+      "Mont Belvieu NGL Basket",
+      "pct_of_wti",
+      model.nglBasketPctWti !== null
+        ? model.nglBasketPctWti.toFixed(2)
+        : NOT_REPORTED,
+      "PCT",
+      "pct_wti",
+    ].join(","),
+  );
+
+  if (model.unavailable.length > 0) {
+    rows.push("");
+    for (const note of model.unavailable) {
+      rows.push(`# Not included: ${note}`);
+    }
+  }
+
+  return rows.join("\n");
+}
+
+server.registerTool(
+  "opa_get_upstream_deck",
+  {
+    title: "Get Upstream Price Deck",
+    description:
+      "Get an upstream A&D, mineral rights, and reserve-based lending (RBL) underwriting price deck combining WTI and Henry Hub Cal+1..Cal+5 calendar strips, monthly strip summaries, basin differentials (Midland vs WTI, WCS vs WTI, Waha vs HH, HSC vs HH), and the Mont Belvieu NGL basket ($/gal, $/bbl, % of WTI). Calls /v1/bundles/upstream-strip first and falls back in parallel to WTI/Henry Hub curves and spot benchmarks if the bundle route returns 404. Supports markdown and CSV output. " +
+      ACCOUNT_ENTITLEMENT_GUIDANCE,
+    inputSchema: {
+      horizon_months: z
+        .number()
+        .int()
+        .min(1)
+        .max(60)
+        .default(60)
+        .describe(
+          "Maximum number of monthly contracts shown per benchmark curve (1-60, default: 60).",
+        ),
+      format: z
+        .enum(["markdown", "csv"])
+        .default("markdown")
+        .describe(
+          "Output format: markdown (default) or csv for Excel Power Query / pandas ingestion.",
+        ),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+  },
+  async ({ horizon_months = 60, format = "markdown" }) => {
+    if (!getApiKey()) return keylessTeaserResult("opa_get_upstream_deck");
+
+    const bundleOutcome = await requestApi<Record<string, unknown>>(
+      "/v1/bundles/upstream-strip",
+      undefined,
+      {
+        budgetMs: UPSTREAM_DECK_LEG_BUDGET_MS,
+        retryServerErrors: false,
+      },
+    );
+
+    let model: UpstreamDeckModel | null = null;
+    let provenanceOutcome: ApiRequestOutcome<unknown> | null = null;
+
+    if (bundleOutcome.data) {
+      model = normalizeUpstreamDeckFromBundle(bundleOutcome.data);
+      if (!model) {
+        return errorResult(
+          describeUnavailable(
+            "Upstream price deck",
+            bundleOutcome,
+            "Upstream price deck bundle returned no usable curve, differential, or NGL data.",
+          ),
+        );
+      }
+      provenanceOutcome = bundleOutcome;
+    } else if (bundleOutcome.status === 404) {
+      const spotEndpoint = `/v1/prices/latest?by_code=${UPSTREAM_DECK_SPOT_CODES.join(",")}`;
+      const fetchLeg = async <T,>(endpoint: string, label: string) => {
+        try {
+          const outcome = await requestApi<T>(endpoint, undefined, {
+            budgetMs: UPSTREAM_DECK_LEG_BUDGET_MS,
+            retryServerErrors: false,
+          });
+          return {
+            label,
+            outcome,
+            timeoutError: null as ApiTimeoutError | null,
+          };
+        } catch (error) {
+          if (error instanceof ApiTimeoutError && error.reason === "timeout") {
+            return { label, outcome: null, timeoutError: error };
+          }
+          throw error;
+        }
+      };
+
+      const [wtiLeg, ngLeg, spotLeg] = await Promise.all([
+        fetchLeg<FuturesCurveData>("/v1/futures/wti/curve", "WTI forward curve"),
+        fetchLeg<FuturesCurveData>(
+          "/v1/futures/natural-gas/curve",
+          "Henry Hub forward curve",
+        ),
+        fetchLeg<ApiResponse<Record<string, unknown>>>(
+          spotEndpoint,
+          "Basin differentials & Mont Belvieu NGL spot prices",
+        ),
+      ]);
+
+      const unavailable: string[] = [];
+      let wti: UpstreamDeckCurveSection | null = null;
+      let naturalGas: UpstreamDeckCurveSection | null = null;
+      let spotMap = new Map<string, SpotQuoteEntry>();
+
+      if (wtiLeg.timeoutError) {
+        unavailable.push(`${wtiLeg.label}: ${wtiLeg.timeoutError.message}`);
+      } else if (wtiLeg.outcome?.data) {
+        wti = parseCurveSection(wtiLeg.outcome.data, "wti");
+        if (!wti) {
+          unavailable.push(
+            `${wtiLeg.label}: API answered but returned no usable contracts.`,
+          );
+        }
+      } else if (wtiLeg.outcome) {
+        unavailable.push(
+          `${wtiLeg.label}: ${describeRequestFailure(wtiLeg.label, wtiLeg.outcome)}`,
+        );
+      }
+
+      if (ngLeg.timeoutError) {
+        unavailable.push(`${ngLeg.label}: ${ngLeg.timeoutError.message}`);
+      } else if (ngLeg.outcome?.data) {
+        naturalGas = parseCurveSection(ngLeg.outcome.data, "natural-gas");
+        if (!naturalGas) {
+          unavailable.push(
+            `${ngLeg.label}: API answered but returned no usable contracts.`,
+          );
+        }
+      } else if (ngLeg.outcome) {
+        unavailable.push(
+          `${ngLeg.label}: ${describeRequestFailure(ngLeg.label, ngLeg.outcome)}`,
+        );
+      }
+
+      if (spotLeg.timeoutError) {
+        unavailable.push(`${spotLeg.label}: ${spotLeg.timeoutError.message}`);
+      } else if (spotLeg.outcome?.data) {
+        const spotData = unwrapSuccessData(spotLeg.outcome.data);
+        spotMap = extractSpotPriceMap(spotData);
+        if (spotMap.size === 0) {
+          unavailable.push(
+            `${spotLeg.label}: API answered but returned no usable spot prices.`,
+          );
+        }
+      } else if (spotLeg.outcome) {
+        unavailable.push(
+          `${spotLeg.label}: ${describeRequestFailure(spotLeg.label, spotLeg.outcome)}`,
+        );
+      }
+
+      if (!wti && !naturalGas && spotMap.size === 0) {
+        return errorResult(
+          unavailable.length > 0
+            ? unavailable.join("\n")
+            : "Upstream price deck is unavailable.",
+        );
+      }
+
+      const differentials = buildDifferentials(spotMap, undefined);
+      const ngl = buildNglSection(
+        spotMap,
+        undefined,
+        wti?.contracts[0]?.settlement_price ?? null,
+      );
+
+      model = {
+        source: "fallback",
+        asOf: wti?.analysisDate ?? naturalGas?.analysisDate,
+        wti,
+        naturalGas,
+        differentials,
+        nglComponents: ngl.components,
+        nglBasketPerGal: ngl.basketPerGal,
+        nglBasketPerBbl: ngl.basketPerBbl,
+        nglBasketPctWti: ngl.basketPctWti,
+        unavailable,
+      };
+    } else {
+      return errorResult(
+        describeRequestFailure("Upstream price deck", bundleOutcome),
+      );
+    }
+
+    if (format === "csv") {
+      return textResult(formatUpstreamDeckCsv(model, horizon_months));
+    }
+
+    let text = formatUpstreamDeckMarkdown(model, horizon_months);
+    if (provenanceOutcome) {
+      text = await appendResponseProvenance(text, provenanceOutcome, {
+        auditReceipt: true,
+        label: "bundles/upstream-strip",
+      });
+    }
+    return textResult(text);
   },
 );
 

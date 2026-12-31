@@ -40,6 +40,8 @@ const TOOL_CATEGORY_BY_NAME: Record<string, ToolCategory> = {
   opa_verify_price_signature: "core",
   opa_get_futures: "market",
   opa_get_futures_curve: "market",
+  opa_get_forward_strip: "market",
+  opa_get_upstream_deck: "market",
   opa_get_futures_history: "market",
   opa_get_continuous_futures_history: "market",
   opa_get_marine_fuels: "market",

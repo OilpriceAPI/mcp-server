@@ -122,4 +122,18 @@ describe("privacy-safe MCP tool telemetry", () => {
       "unavailable",
     );
   });
+
+  it("retains bounded forward-strip and upstream-deck argument shapes", () => {
+    const shape = sanitizeToolArguments({
+      commodities: ["wti", "natural-gas", "ttf"],
+      horizon_months: 36,
+      format: "csv",
+    });
+
+    expect(shape).toEqual({
+      commodities: ["WTI", "NATURAL-GAS", "TTF"],
+      horizon_months: 36,
+      format: "csv",
+    });
+  });
 });
