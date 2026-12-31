@@ -175,6 +175,25 @@ describe("#85 opa_list_commodities never substitutes a static catalogue", () => 
 
   it("the deliberate keyless demo mode is untouched", async () => {
     vi.stubEnv("OILPRICEAPI_KEY", "");
+    stub(200, {
+      status: "success",
+      data: {
+        commodities: [
+          {
+            code: "BRENT_CRUDE_USD",
+            name: "Brent Crude Oil",
+            category: "Crude Oil",
+            currency: "USD",
+          },
+          {
+            code: "WTI_USD",
+            name: "WTI Crude Oil",
+            category: "Crude Oil",
+            currency: "USD",
+          },
+        ],
+      },
+    });
     const result = await tools.opa_list_commodities.handler({}, {});
     const text = textOf(result);
 

@@ -59,12 +59,16 @@ npx -y oilpriceapi-mcp
 
 ## 3. Direct REST API & SDKs
 
+- **Canonical Agent Skill Guide:** `https://www.oilpriceapi.com/skill.md`
 - **Base URL:** `https://api.oilpriceapi.com`
 - **Machine-readable OpenAPI:** `https://api.oilpriceapi.com/.well-known/openapi.json`
+- **Keyless catalog discovery (no API key):** `GET https://api.oilpriceapi.com/v1/demo/commodities`
 - **Keyless demo:** `GET https://api.oilpriceapi.com/v1/demo/prices`
 - **Authenticated header:** `Authorization: Token ${OILPRICEAPI_KEY}`
 - **Single benchmark:** `GET /v1/prices/latest?by_code=BRENT_CRUDE_USD` (returns flat `data.price` float)
-- **Batch (1 request):** `POST /v1/prices/batch` with `{"codes":["BRENT_CRUDE_USD","WTI_USD","NATURAL_GAS_USD"]}`
+- **Multi-code batch (up to 20 codes = 1 request):** `GET /v1/prices/latest?by_code=WTI_USD,BRENT_CRUDE_USD,SINGAPORE_JET_KEROSENE_USD,WCS_CRUDE_USD&format=array` (or `POST /v1/prices/batch`)
+- **Zero-cost polling:** Send `If-None-Match: "<etag>"` on scheduled cron checks — HTTP `304 Not Modified` does not consume quota.
+- **High-demand regional codes:** `NATURAL_GAS_WAHA_USD`, `NATURAL_GAS_EASTERN_GAS_SOUTH_USD`, `NATURAL_GAS_TETCO_M3_USD`, `NATURAL_GAS_TRANSCO_Z6_NY_USD`, `NATURAL_GAS_CHICAGO_USD`, `SINGAPORE_JET_KEROSENE_USD`, `WCS_CRUDE_USD`, `UK_CARBON_GBP`, `EU_CARBON_EUR`, `CONTAINER_FREIGHT_COMPOSITE_USD`
 - **Agent primitives:** `GET /v1/market-brief` (multi-commodity brief) and `POST /v1/subscriptions` + `GET /v1/subscriptions/events` (cursor poll for threshold crossings)
 - **Official SDKs:** `pip install oilpriceapi`, `npm install oilpriceapi`, `go get github.com/OilpriceAPI/oilpriceapi-go`, `composer require oilpriceapi/oilpriceapi`
 
@@ -72,7 +76,8 @@ npx -y oilpriceapi-mcp
 
 1. **Preserve units, currency, and source timestamps.** Use `as_of` for source observation time and `collected_at` for ingestion time; never fabricate a timestamp or substitute `created_at` when `as_of` is missing.
 2. **Surface stale or synthetic flags.** Always disclose `stale: true`, `data_status: "stale"`, or `synthetic: true` when present. Unavailable means unavailable, never `0`.
-3. **Never loop on durable errors:**
-   - `401` / `402` / `403`: Stop retrying. Show the user the exact dataset/plan boundary and hand them the returned `signup_url`, `pricing_url`, `upgrade_url`, or `handoff_url`. Never ask the user to paste an API key into chat.
+3. **Never loop on durable errors (HTTP 402 human-handoff protocol):**
+   - `402`: Stop retrying and do not silently downgrade the user's request (e.g., substituting `/latest` for `/past_month` or `/historical` without telling them). Read `agent_handoff.human_message` and forward `agent_handoff.checkout_url` (or `agent_handoff.credit_pack_url` for a one-time $9 Credit Pack) directly to your human owner — the tokenized `/v1/upgrade/checkout` link is account-bound, requires no login, and resumes the existing API key immediately with zero code changes.
+   - `401` / `403`: Stop retrying. Show the user the exact dataset/plan boundary and hand them the returned `signup_url`, `pricing_url`, `upgrade_url`, or `handoff_url`. Never ask the user to paste an API key into chat.
    - `429`: Inspect `X-RateLimit-State` and `Retry-After`. Stop immediately on exhausted quotas; only back off and retry bounded times on transient burst limits.
 4. **Accurate positioning:** OilPriceAPI sells normalized API access, reliability, coverage, format, and delivery — never claim or imply ownership, display rights, or redistribution rights over underlying source data.
