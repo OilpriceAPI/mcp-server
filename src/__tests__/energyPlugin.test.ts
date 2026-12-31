@@ -995,6 +995,9 @@ describe("agentic v0.2 hosted tools and 2026 MCP primitives", () => {
         }
       }
       expect(allPatterns.length).toBeGreaterThan(0);
+      const instructions = client.getInstructions() ?? "";
+      expect(instructions).toContain("source-timestamped energy market data");
+      expect(instructions).not.toMatch(/web search|upgrade link|clickable source link/i);
     } finally {
       await client.close();
       await server.close();
