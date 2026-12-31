@@ -247,7 +247,9 @@ describe("plugin OAuth boundary", () => {
       expect(html).toContain("Returning to <strong>claude.ai</strong>");
       expect(res.setHeader).toHaveBeenCalledWith(
         "Content-Security-Policy",
-        expect.stringContaining("form-action 'self' https://claude.ai;"),
+        expect.stringContaining(
+          "form-action 'self' https://claude.ai https://claude.com;",
+        ),
       );
       const redirect = new URL(
         await provider.completeLink(flow, flow, "caller-key-value-1234"),

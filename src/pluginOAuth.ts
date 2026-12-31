@@ -263,7 +263,23 @@ export function isCimdClientId(id: string): boolean {
 
 function redirectOriginForCsp(redirectUri: string): string {
   const url = new URL(redirectUri);
-  if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+  if (url.protocol === "https:") {
+    // Chromium enforces CSP form-action across every 302 hop in a form POST
+    // redirect chain; OAuth callbacks relay across sibling platform hostnames
+    // (e.g. chatgpt.com -> platform.openai.com, claude.ai <-> claude.com).
+    const host = url.hostname.toLowerCase();
+    if (host === "chatgpt.com") {
+      return "https://chatgpt.com https://platform.openai.com https://chat.openai.com https://auth.openai.com";
+    }
+    if (host === "claude.ai" || host === "claude.com") {
+      return "https://claude.ai https://claude.com";
+    }
+    if (host === "grok.com" || host === "x.ai") {
+      return "https://grok.com https://x.ai";
+    }
+    return url.origin;
+  }
+  if (url.protocol === "http:") return url.origin;
   return url.protocol;
 }
 
