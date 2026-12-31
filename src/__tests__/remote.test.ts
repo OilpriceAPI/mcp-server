@@ -721,7 +721,7 @@ describe("Streamable HTTP service", () => {
         // same-origin identity while suppressing referrers to other sites.
         expect(consent.headers.get("referrer-policy")).toBe("same-origin");
         expect(consent.headers.get("content-security-policy")).toContain(
-          "form-action 'self' https://chatgpt.com;",
+          "form-action 'self' https://chatgpt.com https://platform.openai.com https://chat.openai.com https://auth.openai.com;",
         );
         const cookie = consent.headers.get("set-cookie")!.split(";")[0];
         const flow = /name="flow" value="([^"]+)"/.exec(
