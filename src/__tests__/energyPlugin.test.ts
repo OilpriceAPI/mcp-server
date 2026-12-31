@@ -958,4 +958,46 @@ describe("agentic v0.2 hosted tools and 2026 MCP primitives", () => {
       url: "https://www.oilpriceapi.com/plans/agent?utm_source=mcp&utm_medium=403",
     });
   });
+
+  it("emits JSON Schema patterns compatible with non-Unicode ECMA-262 / RE2 validators across all hosted tools", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import(
+      "@modelcontextprotocol/sdk/inMemory.js"
+    );
+    const { createEnergyServer } = await import("../energyPlugin.js");
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const server = createEnergyServer();
+    const client = new Client({ name: "schema-test", version: "1.0.0" });
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    try {
+      const { tools } = await client.listTools();
+      const collectPatterns = (node: unknown, out: string[] = []): string[] => {
+        if (!node || typeof node !== "object") return out;
+        if (typeof (node as Record<string, unknown>).pattern === "string") {
+          out.push((node as Record<string, unknown>).pattern as string);
+        }
+        for (const value of Object.values(node as Record<string, unknown>)) {
+          collectPatterns(value, out);
+        }
+        return out;
+      };
+      const allPatterns: string[] = [];
+      for (const tool of tools) {
+        const patterns = collectPatterns(tool.inputSchema);
+        for (const p of patterns) {
+          allPatterns.push(p);
+          expect(p).not.toContain("\\p{");
+          expect(() => new RegExp(p)).not.toThrow();
+        }
+      }
+      expect(allPatterns.length).toBeGreaterThan(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

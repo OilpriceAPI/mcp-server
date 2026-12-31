@@ -68,7 +68,7 @@ const schemas = {
         .trim()
         .min(2)
         .max(60)
-        .regex(/^[\p{L}\p{N} ._\-/&()]+$/u),
+        .regex(/^[A-Za-z0-9 ._\-/&()]+$/),
       limit: z.number().int().min(1).max(10).default(10),
     })
     .strict(),
