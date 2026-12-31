@@ -815,4 +815,73 @@ describe("multi-platform OAuth, CIMD, step-up scopes, and 1-click bridge", () =>
       provider.close();
     }
   });
+
+  it("defaults omitted RFC 8707 resource to this MCP endpoint across authorize, token, and refresh while still rejecting mismatched resources", async () => {
+    const { createOAuthApp } = await import("../pluginOAuth.js");
+    const { provider, client } = await setup();
+    const app = createOAuthApp(provider);
+    const server = app.listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      // HTTP /authorize without resource= (OpenAI plugin connector behavior)
+      const authParams = new URLSearchParams({
+        response_type: "code",
+        client_id: client.client_id,
+        redirect_uri: client.redirect_uris[0],
+        scope: "energy:read",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state: "openai-no-resource",
+      });
+      const authRes = await fetch(
+        `http://127.0.0.1:${port}/authorize?${authParams.toString()}`,
+        { redirect: "manual" },
+      );
+      expect(authRes.status).toBe(200);
+      expect(await authRes.text()).toContain("Connect OilPriceAPI");
+
+      // Provider-level flow omitting resource on authorize, code exchange, and refresh
+      const flow = await authorize(provider, client, { resource: undefined });
+      const redirect = new URL(
+        await provider.completeLink(flow, flow, "caller-key-value-1234"),
+      );
+      const code = redirect.searchParams.get("code")!;
+
+      const tokens = await provider.exchangeAuthorizationCode(
+        client,
+        code,
+        verifier,
+        client.redirect_uris[0],
+        undefined,
+      );
+      expect(tokens.access_token.startsWith(OAUTH_ACCESS_PREFIX)).toBe(true);
+      const verified = await provider.verifyAccessToken(tokens.access_token);
+      expect(verified.resource.href).toBe(`${origin}/mcp`);
+
+      // Explicit mismatched resource on refresh must still fail closed
+      await expect(
+        provider.exchangeRefreshToken(
+          client,
+          tokens.refresh_token!,
+          ["energy:read"],
+          new URL("https://other.example/mcp"),
+        ),
+      ).rejects.toThrow("Invalid refresh grant");
+
+      // Omitted resource on refresh succeeds and remains bound to this MCP endpoint
+      const refreshed = await provider.exchangeRefreshToken(
+        client,
+        tokens.refresh_token!,
+        ["energy:read"],
+        undefined,
+      );
+      const verifiedRefreshed = await provider.verifyAccessToken(
+        refreshed.access_token,
+      );
+      expect(verifiedRefreshed.resource.href).toBe(`${origin}/mcp`);
+    } finally {
+      server.close();
+      provider.close();
+    }
+  });
 });

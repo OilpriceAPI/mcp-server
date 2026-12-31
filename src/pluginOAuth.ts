@@ -273,12 +273,15 @@ function redirectDisplayHost(redirectUri: string): string {
   return `${url.protocol}//${url.host || url.pathname.replace(/^\/+/, "")}`;
 }
 
-const storeParams = (params: AuthorizationParams): StoredParams => ({
+const storeParams = (
+  params: AuthorizationParams,
+  defaultResource: string,
+): StoredParams => ({
   state: params.state,
   scopes: params.scopes,
   codeChallenge: params.codeChallenge,
   redirectUri: params.redirectUri,
-  resource: params.resource?.href,
+  resource: params.resource?.href ?? defaultResource,
 });
 export interface PluginOAuthOptions {
   /** Durable store plus the sealer that encrypts every row's payload. */
@@ -547,7 +550,7 @@ export class PluginOAuth implements OAuthServerProvider {
       throw new InvalidRequestError(
         "Redirect must match the registered client",
       );
-    if (params.resource?.href !== this.resource)
+    if (params.resource && params.resource.href !== this.resource)
       throw new InvalidRequestError("Resource must match this MCP endpoint");
     const scopes = normalizeScopes(params.scopes);
     if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge))
@@ -558,7 +561,7 @@ export class PluginOAuth implements OAuthServerProvider {
       "form",
       hash(flow),
       client.client_id,
-      { params: { ...storeParams(params), scopes } } satisfies Grant,
+      { params: { ...storeParams(params, this.resource), scopes } } satisfies Grant,
       Date.now() + 300_000,
     );
     res.cookie("opa_oauth_flow", flow, {
@@ -759,7 +762,7 @@ export class PluginOAuth implements OAuthServerProvider {
       !found ||
       !grant?.key ||
       found.clientId !== client.client_id ||
-      resource?.href !== this.resource ||
+      (resource !== undefined && resource.href !== this.resource) ||
       redirect !== grant.params.redirectUri ||
       (verifier !== undefined &&
         !equal(hash(verifier), grant.params.codeChallenge))
@@ -781,7 +784,7 @@ export class PluginOAuth implements OAuthServerProvider {
     if (
       !found ||
       found.clientId !== client.client_id ||
-      resource?.href !== this.resource
+      (resource !== undefined && resource.href !== this.resource)
     )
       throw new InvalidGrantError("Invalid refresh grant. Reconnect.");
     const grantedScopes = normalizeScopes(found.payload.scopes);

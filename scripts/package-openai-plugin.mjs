@@ -29,12 +29,32 @@ await cp(
   new URL("skills/", destination),
   { recursive: true },
 );
+const origin = url.origin;
 await writeFile(
   new URL("mcp.json", destination),
   JSON.stringify(
     {
       $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-      mcpServers: { oilpriceapi: { type: "streamable-http", url: endpoint } },
+      mcpServers: {
+        oilpriceapi: {
+          type: "streamable-http",
+          url: endpoint,
+          extensions: {
+            "com.openai": {
+              auth: {
+                type: "mixed",
+                authorizationUrl: `${origin}/authorize`,
+                tokenUrl: `${origin}/token`,
+                registrationUrl: `${origin}/register`,
+                baseScopes: ["energy:read"],
+                client: {
+                  mode: "dcr",
+                },
+              },
+            },
+          },
+        },
+      },
     },
     null,
     2,

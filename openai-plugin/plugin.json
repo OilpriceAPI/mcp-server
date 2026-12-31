@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oilpriceapi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Source-aware energy market data",
   "author": {
     "name": "OilPriceAPI",
@@ -18,7 +18,7 @@
         "shortDescription": "Source-aware energy data",
         "longDescription": "Use source-aware oil, natural gas, refined-product, futures, marine-fuel and drilling data from OilPriceAPI inside ChatGPT and Codex. Retrieve supported current benchmarks, historical observations, comparisons and market-specific datasets while preserving available source timestamps, units, freshness and account entitlements. Dataset availability varies; missing data is reported explicitly.",
         "developerName": "OilPriceAPI",
-        "category": "Developer Tools",
+        "category": "Finance",
         "capabilities": [
           "Retrieve source-aware energy benchmark prices",
           "Compare supported energy benchmarks",
