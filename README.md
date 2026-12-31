@@ -305,6 +305,8 @@ All tools are prefixed with `opa_` to avoid name collisions when multiple MCP se
 | `opa_get_history_range`   | Dated price rows for 1-5 commodities over a start/end date range, hourly to monthly, paged      |
 | `opa_get_futures`         | Front-month futures (Brent, WTI, gasoil, TTF, JKM, EU carbon, UK NBP gas, Irish power)          |
 | `opa_get_futures_curve`   | Full forward curve with contango/backwardation analysis; settlement curve by trading date for UK NBP gas and Irish power |
+| `opa_get_forward_strip`   | Multi-instrument futures forward strips (`Cal+1..Cal+5` calendar strips and monthly contracts) in markdown or CSV, preserving each instrument's currency and unit |
+| `opa_get_upstream_deck`   | Upstream A&D / RBL underwriting price deck: WTI and Henry Hub `Cal+1..Cal+5` strips, basin differentials (Midland, WCS, Waha, HSC), and Mont Belvieu NGL basket in markdown or CSV |
 | `opa_get_futures_history` | Brent, WTI, NYMEX natural gas, ICE gasoil OHLC history per contract month, up to 730 days; UK NBP gas and Irish power daily settlements per contract, up to 1830 days |
 | `opa_get_continuous_futures_history` | Continuous front-month Brent or WTI daily/weekly/monthly bars (revisable snapshots, not settlements) |
 | `opa_get_marine_fuels`    | Bunker fuel prices by port and fuel type (VLSFO/MGO/IFO380)                                     |

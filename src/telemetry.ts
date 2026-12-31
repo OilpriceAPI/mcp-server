@@ -32,6 +32,7 @@ const ENUM_ARGUMENTS = new Set([
   "action",
   "category",
   "carrier",
+  "format",
   "group_by",
   "interval",
   "mode",
@@ -67,6 +68,7 @@ const PRESENCE_ONLY_ARGUMENTS = new Set([
 const NUMERIC_SHAPE_ARGUMENTS = new Set([
   "cursor",
   "days",
+  "horizon_months",
   "limit",
   "months",
   "page",

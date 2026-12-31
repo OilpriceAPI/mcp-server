@@ -74,6 +74,19 @@ export const LIVE_CONTRACT_CATALOG = {
   ),
   opa_get_futures: read("/v1/futures/brent", "futures-latest"),
   opa_get_futures_curve: read("/v1/futures/brent/curve", "futures-curve"),
+  opa_get_forward_strip: read(
+    "/v1/futures/wti/curve",
+    "futures-curve",
+    "conditional",
+    {
+      args: {
+        commodities: ["wti"],
+        horizon_months: 12,
+        format: "markdown",
+      },
+    },
+  ),
+  opa_get_upstream_deck: read("/v1/futures/wti/curve", "futures-curve"),
   // #124: a closed past window on one contract month, so the contract is
   // deterministic. The path is byte-for-byte the request the handler builds.
   opa_get_futures_history: read(

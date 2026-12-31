@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 18,
+  "ledgerVersion": 19,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -179,6 +179,7 @@
       "tools": [
         "opa_get_futures",
         "opa_get_futures_curve",
+        "opa_get_forward_strip",
         "opa_get_futures_history"
       ],
       "reason": "Latest and curve for eight instruments are exposed through preview /v1/futures/{slug} and /curve routes. UK NBP gas and Irish power (ledger 18) expose the settlement curve on the base route and per-contract /historical; their /curve aliases, OHLC, intraday and non-canonical history stay deferred until the API publishes stable schemas (route policy: product_preview).",
@@ -500,6 +501,22 @@
         {
           "prefix": "/v1/demo/signals",
           "audience": "discovery_preview"
+        }
+      ]
+    },
+    {
+      "id": "bundles",
+      "title": "Composite upstream and underwriting bundles",
+      "status": "exposed",
+      "owner": "mcp-server",
+      "tools": [
+        "opa_get_upstream_deck"
+      ],
+      "reason": "Composite upstream underwriting price deck served via /v1/bundles/upstream-strip with automatic parallel fallback to WTI/Henry Hub forward curves and spot differential/NGL benchmarks when the bundle route is not yet deployed.",
+      "pathPrefixes": [
+        {
+          "prefix": "/v1/bundles",
+          "audience": "external"
         }
       ]
     }
@@ -2017,6 +2034,11 @@
       "ledgerVersion": 18,
       "date": "2026-12-30",
       "summary": "Expose the UK NBP gas and Irish power settlement curves and per-contract settlement history (GET /v1/futures/nbp-gas, /v1/futures/irish-power and their /historical routes) in futures-expanded; record newly published GET /v1/rig-counts/world and GET /v1/rig-counts/world/editions as deferred in drilling."
+    },
+    {
+      "ledgerVersion": 19,
+      "date": "2026-12-31",
+      "summary": "Expose composite market tools opa_get_forward_strip (multi-instrument forward curves with Cal+1..Cal+5 calendar strips in markdown or CSV under futures-expanded) and opa_get_upstream_deck (underwriting price deck via /v1/bundles/upstream-strip under new bundles family with automatic 404 fallback to WTI/Henry Hub curves and spot differential/NGL benchmarks)."
     }
   ]
 }

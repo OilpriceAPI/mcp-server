@@ -11,6 +11,7 @@ import {
   COMMODITY_ALIASES,
   COMMODITY_INFO,
   ApiGateError,
+  ApiTimeoutError,
   alertHttpError,
   fetchDemoPrices,
   demoPriceResult,
@@ -40,6 +41,11 @@ import {
   FUTURES_CONTRACTS,
   FUTURES_CONTRACT_SLUGS,
   FUTURES_CONTRACT_NAMES,
+  computeCalendarStrips,
+  resolveForwardStripSlug,
+  FORWARD_STRIP_LEG_BUDGET_MS,
+  UPSTREAM_DECK_LEG_BUDGET_MS,
+  UPSTREAM_DECK_SPOT_CODES,
 } from "../index.js";
 
 describe("instrument-generic futures routes (#4175)", () => {
@@ -1526,12 +1532,14 @@ describe("tool registration metadata", () => {
   const DELETE_TOOLS = ["opa_delete_price_alert", "opa_delete_subscription"];
   const WRITE_TOOLS = new Set([...CREATE_TOOLS, ...DELETE_TOOLS]);
 
-  it("registers exactly 55 tools", () => {
-    expect(Object.keys(tools)).toHaveLength(55);
+  it("registers exactly 57 tools", () => {
+    expect(Object.keys(tools)).toHaveLength(57);
     expect(tools.opa_get_product_facts).toBeDefined();
     expect(tools.opa_verify_price_signature).toBeDefined();
     expect(tools.opa_get_gas_storage_regime).toBeDefined();
     expect(tools.opa_get_oil_on_the_water).toBeDefined();
+    expect(tools.opa_get_forward_strip).toBeDefined();
+    expect(tools.opa_get_upstream_deck).toBeDefined();
     expect(tools.opa_get_natural_gas_hubs).toBeDefined();
     expect(tools.opa_get_account_status).toBeDefined();
     expect(tools.opa_get_plans).toBeDefined();
@@ -1545,6 +1553,8 @@ describe("tool registration metadata", () => {
     opa_get_history_range: /eligible account entitlement.*opa_get_plans/,
     opa_get_futures: /eligible account entitlement.*opa_get_plans/,
     opa_get_futures_curve: /eligible account entitlement.*opa_get_plans/,
+    opa_get_forward_strip: /eligible account entitlement.*opa_get_plans/,
+    opa_get_upstream_deck: /eligible account entitlement.*opa_get_plans/,
     opa_get_futures_history: /eligible account entitlement.*opa_get_plans/,
     opa_get_continuous_futures_history: /eligible account entitlement.*opa_get_plans/,
     opa_get_natural_gas_storage: /eligible account entitlement.*opa_get_plans/,
@@ -2504,6 +2514,575 @@ describe("keylessTeaserResult covers opa_get_well_production (#31)", () => {
     const text = keylessTeaserResult("opa_get_well_production").content[0].text;
     expect(text).toContain("opa_get_well_production");
     expect(text).toContain("beta coverage");
+    expect(text).toContain(SIGNUP_URL);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P1-4 Composite MCP Tools: opa_get_forward_strip & opa_get_upstream_deck
+// ---------------------------------------------------------------------------
+
+function makeFullYearContracts(
+  year: number,
+  basePrice: number,
+  step = 0,
+): Array<{ contract_month: string; settlement_price: number }> {
+  return Array.from({ length: 12 }, (_, idx) => ({
+    contract_month: `${year}-${String(idx + 1).padStart(2, "0")}`,
+    settlement_price: Number((basePrice + idx * step).toFixed(4)),
+  }));
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  const serialized = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? "OK" : "Error",
+    headers: { get: () => null },
+    json: async () => body,
+    text: async () => serialized,
+  } as unknown as Response;
+}
+
+describe("opa_get_forward_strip", () => {
+  const server = createSandboxServer();
+  const tools = (
+    server as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          handler: (
+            args: Record<string, unknown>,
+            extra: Record<string, unknown>,
+          ) => Promise<{
+            content: Array<{ type: string; text: string }>;
+            isError?: boolean;
+          }>;
+        }
+      >;
+    }
+  )._registeredTools;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("normalizes user aliases to canonical API slugs", () => {
+    expect(resolveForwardStripSlug("wti")).toBe("wti");
+    expect(resolveForwardStripSlug("natgas")).toBe("natural-gas");
+    expect(resolveForwardStripSlug("eua")).toBe("eu-carbon");
+    expect(resolveForwardStripSlug("uka")).toBe("uk-carbon");
+    expect(resolveForwardStripSlug("ttf")).toBe("ttf-gas");
+    expect(resolveForwardStripSlug("jkm")).toBe("lng-jkm");
+    expect(resolveForwardStripSlug("unknown-thing")).toBeNull();
+  });
+
+  it("computes Cal+1..Cal+5 equal-weighted averages and skips partial years", () => {
+    const contracts = [
+      // Partial 2026 stub (only 3 months -> must NOT emit a Cal strip)
+      { contract_month: "2026-10", settlement_price: 75.0 },
+      { contract_month: "2026-11", settlement_price: 74.5 },
+      { contract_month: "2026-12", settlement_price: 74.0 },
+      // Full 2027 (average 70.0)
+      ...makeFullYearContracts(2027, 70.0),
+      // Full 2028 (average 68.0)
+      ...makeFullYearContracts(2028, 68.0),
+      // Partial 2029 (only 6 months -> must NOT emit a Cal strip)
+      ...makeFullYearContracts(2029, 66.0).slice(0, 6),
+    ];
+
+    const strips = computeCalendarStrips(contracts, {
+      analysisDate: "2026-09-15",
+    });
+
+    expect(strips).toEqual([
+      {
+        label: "Cal+1",
+        calendar_year: 2027,
+        average_price: 70,
+        months_count: 12,
+        start_month: "2027-01",
+        end_month: "2027-12",
+      },
+      {
+        label: "Cal+2",
+        calendar_year: 2028,
+        average_price: 68,
+        months_count: 12,
+        start_month: "2028-01",
+        end_month: "2028-12",
+      },
+    ]);
+  });
+
+  it("prefers API-provided cal_strips when present", () => {
+    const strips = computeCalendarStrips(makeFullYearContracts(2027, 70.0), {
+      analysisDate: "2026-12-31",
+      apiCalStrips: [
+        {
+          label: "Cal+1",
+          calendar_year: 2027,
+          average_price: 71.2345,
+          months_count: 12,
+          start_month: "2027-01",
+          end_month: "2027-12",
+        },
+      ],
+    });
+    expect(strips).toHaveLength(1);
+    expect(strips[0].average_price).toBe(71.2345);
+  });
+
+  it("renders markdown with Cal+1..Cal+5 strips, horizon_months cap, and native EUR/GBP currencies", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    const fetchSpy = vi.fn().mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/v1/futures/ttf-gas/curve") {
+        return jsonResponse({
+          analysis_date: "2026-12-31",
+          curve_type: "backwardation",
+          contracts: [
+            ...makeFullYearContracts(2027, 42.5),
+            ...makeFullYearContracts(2028, 38.0),
+          ],
+        });
+      }
+      if (path === "/v1/futures/uk-carbon/curve") {
+        return jsonResponse({
+          analysis_date: "2026-12-31",
+          contracts: makeFullYearContracts(2027, 55.2),
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = await tools.opa_get_forward_strip.handler(
+      { commodities: ["ttf", "uka"], horizon_months: 4, format: "markdown" },
+      {},
+    );
+    const text = result.content[0].text;
+
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain("€42.50");
+    expect(text).toContain("€38.00");
+    expect(text).toContain("EUR per MWh");
+    expect(text).toContain("£55.20");
+    expect(text).toContain("GBP per tonne CO2");
+    // Must NEVER invent a dollar sign for EUR or GBP curves
+    expect(text).not.toContain("$");
+    // Monthly contracts capped at horizon_months = 4
+    expect(text).toContain("showing first 4 of 24 contracts");
+    expect(text).toContain("Cal+1");
+    expect(text).toContain("Cal+2");
+  });
+
+  it("returns deterministic CSV with monthly + cal_strip rows", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === "/v1/futures/wti/curve") {
+          return jsonResponse({
+            analysis_date: "2026-12-31",
+            contracts: makeFullYearContracts(2027, 72.0),
+          });
+        }
+        if (path === "/v1/futures/natural-gas/curve") {
+          return jsonResponse({
+            analysis_date: "2026-12-31",
+            contracts: makeFullYearContracts(2027, 3.25),
+          });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      }),
+    );
+
+    const result = await tools.opa_get_forward_strip.handler(
+      { commodities: ["wti", "natgas"], horizon_months: 2, format: "csv" },
+      {},
+    );
+    const lines = result.content[0].text.split("\n");
+
+    expect(result.isError).toBeUndefined();
+    expect(lines[0]).toBe("commodity,contract_month,price,currency,unit,type");
+    expect(lines).toContain("wti,2027-01,72.0000,USD,bbl,monthly");
+    expect(lines).toContain("wti,2027-02,72.0000,USD,bbl,monthly");
+    expect(lines).not.toContain("wti,2027-03,72.0000,USD,bbl,monthly");
+    expect(lines).toContain("wti,Cal+1,72.0000,USD,bbl,cal_strip");
+    expect(lines).toContain("natural-gas,2027-01,3.2500,USD,MMBtu,monthly");
+    expect(lines).toContain("natural-gas,Cal+1,3.2500,USD,MMBtu,cal_strip");
+  });
+
+  it("degrades gracefully with ## Not included when one leg times out", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: { signal?: AbortSignal }) => {
+        const path = new URL(url).pathname;
+        if (path === "/v1/futures/wti/curve") {
+          return Promise.resolve(
+            jsonResponse({
+              analysis_date: "2026-12-31",
+              contracts: makeFullYearContracts(2027, 71.5),
+            }),
+          );
+        }
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(
+              Object.assign(new Error("This operation was aborted"), {
+                name: "AbortError",
+              }),
+            ),
+          );
+        });
+      }),
+    );
+
+    const promise = tools.opa_get_forward_strip.handler(
+      { commodities: ["wti", "natural-gas"], horizon_months: 12, format: "markdown" },
+      {},
+    );
+    await vi.advanceTimersByTimeAsync(FORWARD_STRIP_LEG_BUDGET_MS + 100);
+    const result = await promise;
+    const text = result.content[0].text;
+
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain("(partial)");
+    expect(text).toContain("WTI Crude");
+    expect(text).toContain("$71.50");
+    expect(text).toContain("## Not included");
+    expect(text).toContain("natural-gas");
+    expect(text).toMatch(/timed out/i);
+  });
+
+  it("rethrows host cancellation instead of degrading to a partial answer", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    const hostController = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_url: string, init?: { signal?: AbortSignal }) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(
+              Object.assign(new Error("This operation was aborted"), {
+                name: "AbortError",
+              }),
+            ),
+          );
+        });
+      }),
+    );
+
+    const promise = tools.opa_get_forward_strip.handler(
+      { commodities: ["wti", "natural-gas"] },
+      { signal: hostController.signal },
+    );
+    hostController.abort();
+
+    await expect(promise).rejects.toThrow(ApiTimeoutError);
+    await expect(promise).rejects.toMatchObject({ reason: "cancelled" });
+  });
+
+  it("propagates HTTP 402 ApiGateError without swallowing it", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            error: "Futures curves require a paid subscription",
+            upgrade_url: "https://oilpriceapi.com/pricing",
+          },
+          402,
+        ),
+      ),
+    );
+
+    await expect(
+      tools.opa_get_forward_strip.handler({ commodities: ["wti"] }, {}),
+    ).rejects.toThrow(ApiGateError);
+  });
+
+  it("returns placeholder-only keyless teaser when OILPRICEAPI_KEY is unset", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "");
+    const result = await tools.opa_get_forward_strip.handler({}, {});
+    const text = result.content[0].text;
+
+    expect(text).toContain("opa_get_forward_strip");
+    expect(text).toContain("$XX.XX");
+    expect(text).toContain("NOT real data");
+    expect(text).toContain(SIGNUP_URL);
+  });
+
+  it("rejects unrecognized futures slugs with supported choices", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    const result = await tools.opa_get_forward_strip.handler(
+      { commodities: ["wti", "unobtainium"] },
+      {},
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("unobtainium");
+    expect(result.content[0].text).toContain("eu-carbon");
+  });
+});
+
+describe("opa_get_upstream_deck", () => {
+  const server = createSandboxServer();
+  const tools = (
+    server as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          handler: (
+            args: Record<string, unknown>,
+            extra: Record<string, unknown>,
+          ) => Promise<{
+            content: Array<{ type: string; text: string }>;
+            isError?: boolean;
+          }>;
+        }
+      >;
+    }
+  )._registeredTools;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders direct /v1/bundles/upstream-strip payload in markdown and CSV", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    const bundlePayload = {
+      status: "success",
+      data: {
+        as_of: "2026-12-31T19:00:00Z",
+        wti_curve: {
+          analysis_date: "2026-12-31",
+          curve_type: "backwardation",
+          contracts: [
+            ...makeFullYearContracts(2027, 71.0),
+            ...makeFullYearContracts(2028, 68.5),
+          ],
+        },
+        natural_gas_curve: {
+          analysis_date: "2026-12-31",
+          curve_type: "contango",
+          contracts: [
+            ...makeFullYearContracts(2027, 3.4),
+            ...makeFullYearContracts(2028, 3.75),
+          ],
+        },
+        spot_prices: {
+          WTI_USD: { price: 72.0, currency: "USD", unit: "barrel" },
+          NATURAL_GAS_USD: { price: 3.1, currency: "USD", unit: "MMBtu" },
+          WTI_MIDLAND_USD: { price: 73.25, currency: "USD", unit: "barrel" },
+          WCS_CRUDE_USD: { price: 58.5, currency: "USD", unit: "barrel" },
+          NATURAL_GAS_WAHA_USD: { price: 1.85, currency: "USD", unit: "MMBtu" },
+          NATURAL_GAS_HSC_USD: { price: 2.95, currency: "USD", unit: "MMBtu" },
+          PROPANE_MONT_BELVIEU_USD: { price: 0.78, currency: "USD", unit: "gallon" },
+          ETHANE_MONT_BELVIEU_USD: { price: 0.24, currency: "USD", unit: "gallon" },
+          NORMAL_BUTANE_MONT_BELVIEU_USD: { price: 0.92, currency: "USD", unit: "gallon" },
+          ISOBUTANE_MONT_BELVIEU_USD: { price: 1.05, currency: "USD", unit: "gallon" },
+          NATURAL_GASOLINE_MONT_BELVIEU_USD: { price: 1.48, currency: "USD", unit: "gallon" },
+          NGL_BASKET_USD: { price: 28.56, currency: "USD", unit: "barrel" },
+          NGL_BASKET_PCT_WTI: { price: 39.67, currency: "PCT", unit: "percent" },
+        },
+      },
+    };
+
+    const fetchSpy = vi.fn().mockResolvedValue(jsonResponse(bundlePayload));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const md = await tools.opa_get_upstream_deck.handler(
+      { horizon_months: 6, format: "markdown" },
+      {},
+    );
+    const mdText = md.content[0].text;
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetchSpy.mock.calls[0][0])).pathname).toBe(
+      "/v1/bundles/upstream-strip",
+    );
+    expect(md.isError).toBeUndefined();
+    expect(mdText).toContain("Cal+1");
+    expect(mdText).toContain("$71.00");
+    expect(mdText).toContain("$3.40");
+    expect(mdText).toContain("Midland vs WTI");
+    expect(mdText).toContain("+$1.25");
+    expect(mdText).toContain("WCS vs WTI");
+    expect(mdText).toContain("-$13.50");
+    expect(mdText).toContain("Waha vs HH");
+    expect(mdText).toContain("-$1.25");
+    expect(mdText).toContain("HSC vs HH");
+    expect(mdText).toContain("-$0.15");
+    expect(mdText).toContain("$0.6800/gal");
+    expect(mdText).toContain("$28.56/bbl");
+    expect(mdText).toContain("39.67%");
+    expect(mdText).not.toContain("undefined");
+    expect(mdText).not.toContain("NaN");
+
+    const csv = await tools.opa_get_upstream_deck.handler(
+      { horizon_months: 2, format: "csv" },
+      {},
+    );
+    const csvLines = csv.content[0].text.split("\n");
+    expect(csvLines[0]).toBe("section,item,period,value,currency,unit");
+    expect(csvLines).toContain("cal_strip,wti,Cal+1,71.0000,USD,bbl");
+    expect(csvLines).toContain("cal_strip,natural-gas,Cal+1,3.4000,USD,MMBtu");
+    expect(csvLines).toContain("differential,Midland vs WTI,spot,1.2500,USD,bbl");
+    expect(csvLines).toContain("ngl_basket,Mont Belvieu NGL Basket,spot_bbl,28.5600,USD,bbl");
+    expect(csvLines).toContain("ngl_basket,Mont Belvieu NGL Basket,pct_of_wti,39.67,PCT,pct_wti");
+  });
+
+  it("falls back in parallel to WTI curve, HH curve, and multi-code spot prices on HTTP 404 and marks absent optional legs as not reported", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        requestedUrls.push(url);
+        const parsed = new URL(url);
+        if (parsed.pathname === "/v1/bundles/upstream-strip") {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        if (parsed.pathname === "/v1/futures/wti/curve") {
+          return jsonResponse({
+            analysis_date: "2026-12-31",
+            contracts: makeFullYearContracts(2027, 70.0),
+          });
+        }
+        if (parsed.pathname === "/v1/futures/natural-gas/curve") {
+          return jsonResponse({
+            analysis_date: "2026-12-31",
+            contracts: makeFullYearContracts(2027, 3.5),
+          });
+        }
+        if (parsed.pathname === "/v1/prices/latest") {
+          // Omit several optional codes (HSC, Isobutane, NGL_BASKET_USD) to verify explicit "not reported".
+          return jsonResponse({
+            status: "success",
+            data: {
+              prices: [
+                { code: "WTI_USD", price: 70.0, currency: "USD", unit: "barrel" },
+                { code: "NATURAL_GAS_USD", price: 3.5, currency: "USD", unit: "MMBtu" },
+                { code: "WTI_MIDLAND_USD", price: 71.1, currency: "USD", unit: "barrel" },
+                { code: "NATURAL_GAS_WAHA", price: 2.0, currency: "USD", unit: "MMBtu" },
+                { code: "PROPANE_MONT_BELVIEU_USD", price: 0.75, currency: "USD", unit: "gallon" },
+              ],
+            },
+          });
+        }
+        return jsonResponse({ error: "unexpected" }, 404);
+      }),
+    );
+
+    const result = await tools.opa_get_upstream_deck.handler(
+      { horizon_months: 12, format: "markdown" },
+      {},
+    );
+    const text = result.content[0].text;
+
+    expect(result.isError).toBeUndefined();
+    expect(requestedUrls.some((u) => u.includes("/v1/bundles/upstream-strip"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/v1/futures/wti/curve"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/v1/futures/natural-gas/curve"))).toBe(true);
+    const spotCall = requestedUrls.find((u) => u.includes("/v1/prices/latest"));
+    expect(spotCall).toBeDefined();
+    for (const code of UPSTREAM_DECK_SPOT_CODES) {
+      expect(spotCall).toContain(code);
+    }
+    expect(text).toContain("parallel fallback");
+    expect(text).toContain("+$1.10");
+    expect(text).toContain("-$1.50");
+    expect(text).toContain("$0.7500");
+    expect(text).toContain("$31.50");
+    expect(text).toContain("not reported");
+    expect(text).not.toContain("undefined");
+    expect(text).not.toContain("NaN");
+  });
+
+  it("degrades partially when one fallback leg times out", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: { signal?: AbortSignal }) => {
+        const path = new URL(url).pathname;
+        if (path === "/v1/bundles/upstream-strip") {
+          return Promise.resolve(jsonResponse({ error: "not found" }, 404));
+        }
+        if (path === "/v1/futures/wti/curve") {
+          return Promise.resolve(
+            jsonResponse({
+              analysis_date: "2026-12-31",
+              contracts: makeFullYearContracts(2027, 69.0),
+            }),
+          );
+        }
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(
+              Object.assign(new Error("This operation was aborted"), {
+                name: "AbortError",
+              }),
+            ),
+          );
+        });
+      }),
+    );
+
+    const promise = tools.opa_get_upstream_deck.handler(
+      { horizon_months: 12, format: "markdown" },
+      {},
+    );
+    await vi.advanceTimersByTimeAsync(UPSTREAM_DECK_LEG_BUDGET_MS + 100);
+    const result = await promise;
+    const text = result.content[0].text;
+
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain("(partial)");
+    expect(text).toContain("$69.00");
+    expect(text).toContain("## Not included");
+    expect(text).toContain("Henry Hub forward curve");
+    expect(text).toContain("Basin differentials & Mont Belvieu NGL spot prices");
+  });
+
+  it("propagates HTTP 402 ApiGateError from /v1/bundles/upstream-strip", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "test-key-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            error: "Upstream underwriting deck requires a paid plan",
+            upgrade_url: "https://oilpriceapi.com/pricing",
+          },
+          402,
+        ),
+      ),
+    );
+
+    await expect(tools.opa_get_upstream_deck.handler({}, {})).rejects.toThrow(
+      ApiGateError,
+    );
+  });
+
+  it("returns placeholder-only keyless teaser when OILPRICEAPI_KEY is unset", async () => {
+    vi.stubEnv("OILPRICEAPI_KEY", "");
+    const result = await tools.opa_get_upstream_deck.handler({}, {});
+    const text = result.content[0].text;
+
+    expect(text).toContain("opa_get_upstream_deck");
+    expect(text).toContain("$XX.XX");
+    expect(text).toContain("NOT real data");
     expect(text).toContain(SIGNUP_URL);
   });
 });
