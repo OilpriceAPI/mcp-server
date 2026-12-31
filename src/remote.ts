@@ -274,6 +274,27 @@ function buildMcpManifest(origin: string) {
   };
 }
 
+function buildAiCatalog(origin: string) {
+  return {
+    specVersion: "1.0",
+    host: {
+      identifier: origin,
+      displayName: "OilPriceAPI",
+      documentationUrl: "https://www.oilpriceapi.com/mcp",
+    },
+    entries: [
+      {
+        url: `${origin}/.well-known/mcp/server-card.json`,
+        type: "application/mcp-server-card+json",
+        identifier: "urn:air:oilpriceapi.com:mcp:hosted-energy",
+        displayName: "OilPriceAPI Hosted Energy MCP",
+        description:
+          "Source-timestamped oil, regional natural gas (Waha, Henry Hub, Dutch TTF, JKM), refined products, marine bunker fuels, futures curves, carbon allowances, and drilling intelligence. Keyless demo + OAuth 2.1.",
+      },
+    ],
+  };
+}
+
 export interface RemoteOptions {
   publicUrl: string;
   allowedOrigins?: string[];
@@ -421,6 +442,22 @@ export function createRemoteServer(options: RemoteOptions) {
           buildServerCard(publicUrl.origin),
           {
             "Content-Type": "application/mcp-server-card+json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+            ...PUBLIC_METADATA_CORS_HEADERS,
+          },
+          req.method === "HEAD",
+        );
+      }
+      if (
+        (req.method === "GET" || req.method === "HEAD") &&
+        pathname === "/.well-known/ai-catalog.json"
+      ) {
+        return json(
+          res,
+          200,
+          buildAiCatalog(publicUrl.origin),
+          {
+            "Content-Type": "application/ai-catalog+json; charset=utf-8",
             "Cache-Control": "public, max-age=300",
             ...PUBLIC_METADATA_CORS_HEADERS,
           },

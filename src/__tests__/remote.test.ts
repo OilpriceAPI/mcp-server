@@ -1366,4 +1366,31 @@ describe("Streamable HTTP service", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("serves /.well-known/ai-catalog.json referencing the hosted MCP server card", async () => {
+    await service(async (base) => {
+      const res = await fetch(base + "/.well-known/ai-catalog.json", {
+        headers: { ...headers, Origin: "https://www.pulsemcp.com" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain(
+        "application/ai-catalog+json",
+      );
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      const body = await res.json();
+      expect(body.specVersion).toBe("1.0");
+      expect(body.host).toMatchObject({
+        displayName: "OilPriceAPI",
+        documentationUrl: "https://www.oilpriceapi.com/mcp",
+      });
+      expect(body.entries).toHaveLength(1);
+      expect(body.entries[0]).toMatchObject({
+        type: "application/mcp-server-card+json",
+        identifier: "urn:air:oilpriceapi.com:mcp:hosted-energy",
+      });
+      expect(body.entries[0].url).toMatch(
+        /\/\.well-known\/mcp\/server-card\.json$/,
+      );
+    });
+  });
 });
