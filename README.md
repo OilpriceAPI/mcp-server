@@ -6,6 +6,8 @@
 [![Downloads](https://img.shields.io/npm/dm/oilpriceapi-mcp)](https://www.npmjs.com/package/oilpriceapi-mcp)
 [![license](https://img.shields.io/npm/l/oilpriceapi-mcp)](LICENSE)
 
+[![Rhine Kaub Water Level](https://live.oilpriceapi.com/badge/rhine-kaub.svg)](https://www.oilpriceapi.com/live/rhine-kaub-water-level) [![Panama Canal Tanker Transits](https://live.oilpriceapi.com/badge/panama-chokepoint.svg)](https://www.oilpriceapi.com/live/global-maritime-chokepoints)
+
 **[Get a Free API Key](https://www.oilpriceapi.com/auth/signup?utm_source=mcp-readme)** · **[Documentation](https://docs.oilpriceapi.com)** · **[API Explorer](https://api.oilpriceapi.com/swagger)** · **[Pricing](https://www.oilpriceapi.com/pricing?utm_source=mcp-readme)**
 
 Backed by [OilPriceAPI](https://oilpriceapi.com), a normalized REST API for energy dashboards, fleet and logistics tools, maritime workflows, and market research.
