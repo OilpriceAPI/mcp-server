@@ -197,6 +197,9 @@ export const COMMODITY_ALIASES: Record<string, string> = {
   "dubai crude": "DUBAI_CRUDE_USD",
   "dubai oil": "DUBAI_CRUDE_USD",
   "middle east oil": "DUBAI_CRUDE_USD",
+  "indian basket": "INDIAN_CRUDE_BASKET_USD",
+  "indian crude": "INDIAN_CRUDE_BASKET_USD",
+  "indian crude basket": "INDIAN_CRUDE_BASKET_USD",
 
   // Natural Gas
   // Hub names before the generic gas names: "nbp gas price" fuzzy-matched Henry Hub.
