@@ -12,7 +12,7 @@ import {
 const BUILD_METADATA = {
   name: "oilpriceapi-mcp",
   version: "3.0.0",
-  minimumNodeVersion: ">=18.0.0",
+  minimumNodeVersion: ">=20.19.0",
   repository: "https://github.com/OilpriceAPI/mcp-server",
   sourceCommit: "0123456789abcdef0123456789abcdef01234567",
   generatedAt: "2026-07-19T12:00:00.000Z",

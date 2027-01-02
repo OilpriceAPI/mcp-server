@@ -231,7 +231,7 @@ try {
   if (
     capabilities.package.version !== packageJson.version ||
     !/^[0-9a-f]{40}$/.test(capabilities.package.sourceCommit) ||
-    capabilities.package.minimumNodeVersion !== ">=18.0.0"
+    capabilities.package.minimumNodeVersion !== ">=20.19.0"
   ) {
     throw new Error("Packaged capability metadata is incomplete.");
   }

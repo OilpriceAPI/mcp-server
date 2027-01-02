@@ -554,3 +554,97 @@ describe("402 credit_pack_checkout_url & proactive billing header notices", () =
     );
   });
 });
+
+describe("post-quantum ML-DSA-65 (FIPS 204) hybrid verification", () => {
+  beforeEach(() => {
+    clearJwksCache();
+  });
+
+  afterEach(() => {
+    clearJwksCache();
+  });
+
+  it("verifies hybrid Ed25519 + ML-DSA-65 receipts offline via AKP+OKP JWKS", async () => {
+    const ed = generateKeyPairSync("ed25519");
+    const pq = generateKeyPairSync("ml-dsa-65");
+    const edJwk = {
+      ...(ed.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "opa-ed25519-test-v1",
+      use: "sig",
+      alg: "EdDSA",
+    };
+    const pqJwk = {
+      ...(pq.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "opa-mldsa65-test-v1",
+      use: "sig",
+      alg: "ML-DSA-65",
+    };
+    const body = JSON.stringify({ status: "success", data: { code: "WTI_USD", price: 75.1 } });
+    const timestamp = "2027-01-02T16:30:00Z";
+    const { contentSha256, signature } = signBody(body, timestamp, ed.privateKey);
+    const pqSigBytes = sign(null, Buffer.from(`${timestamp}.${contentSha256}`, "utf8"), pq.privateKey);
+    const pqSignature = `v2=${pqSigBytes.toString("base64url")}`;
+
+    const fetchFn = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ keys: [pqJwk, edJwk] }), { status: 200 }),
+    );
+
+    const hybrid = await verifyPriceSignature(
+      {
+        body,
+        timestamp,
+        content_sha256: contentSha256,
+        signature,
+        key_id: "opa-ed25519-test-v1",
+        pq_signature: pqSignature,
+        pq_key_id: "opa-mldsa65-test-v1",
+        mode: "offline",
+      },
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
+    expect(hybrid).toMatchObject({
+      valid: true,
+      signature_verified: true,
+      pq_verified: true,
+      hybrid_verified: true,
+      algorithm: "Ed25519+ML-DSA-65",
+      pq_key_id: "opa-mldsa65-test-v1",
+      verification_method: "offline-jwks",
+    });
+
+    const badPq = await verifyPriceSignature(
+      {
+        body,
+        timestamp,
+        content_sha256: contentSha256,
+        signature,
+        key_id: "opa-ed25519-test-v1",
+        pq_signature: `v2=${Buffer.alloc(3309, 0).toString("base64url")}`,
+        pq_key_id: "opa-mldsa65-test-v1",
+        mode: "offline",
+      },
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
+    expect(badPq.valid).toBe(false);
+    expect(badPq.pq_verified).toBe(false);
+    expect(badPq.hybrid_verified).toBe(false);
+
+    const pqOnly = await verifyPriceSignature(
+      {
+        body,
+        timestamp,
+        content_sha256: contentSha256,
+        signature: pqSignature,
+        key_id: "opa-mldsa65-test-v1",
+        mode: "offline",
+      },
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
+    expect(pqOnly).toMatchObject({
+      valid: true,
+      signature_verified: true,
+      pq_verified: true,
+      algorithm: "ML-DSA-65",
+    });
+  });
+});

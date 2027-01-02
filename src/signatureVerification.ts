@@ -11,12 +11,19 @@ export const HEADER_SIGNATURE_ALGORITHM = "X-OilPriceAPI-Signature-Algorithm";
 export const HEADER_SIGNATURE_TIMESTAMP = "X-OilPriceAPI-Signature-Timestamp";
 export const HEADER_CONTENT_SHA256 = "X-OilPriceAPI-Content-SHA256";
 export const HEADER_SIGNATURE = "X-OilPriceAPI-Signature";
+export const HEADER_PQ_KEY_ID = "X-OilPriceAPI-PQ-Key-Id";
+export const HEADER_PQ_ALGORITHM = "X-OilPriceAPI-PQ-Algorithm";
+export const HEADER_PQ_SIGNATURE = "X-OilPriceAPI-Signature-PQ";
 export const HEADER_VERIFY_URL = "X-OilPriceAPI-Verify-URL";
 
 export const DEFAULT_API_BASE = "https://api.oilpriceapi.com";
 export const DEFAULT_JWKS_PATH = "/.well-known/jwks.json";
 export const DEFAULT_VERIFY_PATH = "/v1/verify";
 export const EXPECTED_ALGORITHM = "Ed25519";
+export const PQ_ALGORITHM = "ML-DSA-65";
+export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
+export const ML_DSA_65_SIGNATURE_BYTES = 3309;
+const PQ_SIGNATURE_REGEX = /^(?:v2|ml-dsa-65)=([A-Za-z0-9_-]+)$/i;
 
 const JWKS_TTL_MS = 60 * 60 * 1000; // 1 hour
 const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000; // 30 seconds
@@ -33,6 +40,9 @@ export interface SignatureHeaders {
   contentSha256: string | null;
   signature: string;
   verifyUrl: string | null;
+  pqKeyId?: string | null;
+  pqAlgorithm?: string | null;
+  pqSignature?: string | null;
 }
 
 export interface Ed25519Jwk {
@@ -55,6 +65,8 @@ export interface VerifyPriceSignatureInput {
   content_sha256?: string;
   key_id?: string;
   algorithm?: string;
+  pq_signature?: string;
+  pq_key_id?: string;
   verify_url?: string;
   mode?: "auto" | "offline" | "online";
 }
@@ -71,6 +83,10 @@ export interface SignatureProvenance {
   valid: boolean;
   signed: true;
   signature_verified: boolean;
+  pq_verified?: boolean;
+  hybrid_verified?: boolean;
+  pq_key_id?: string | null;
+  pq_algorithm?: string;
   verification_method: "offline-jwks" | "online-api" | "unverified";
   key_id: string | null;
   algorithm: string;
@@ -81,8 +97,14 @@ export interface SignatureProvenance {
   reason?: string;
 }
 
+interface JwksKeyEntry {
+  kid: string | null;
+  alg: "Ed25519" | "ML-DSA-65";
+  publicKey: KeyObject;
+}
+
 interface JwksCacheEntry {
-  keys: Array<{ kid: string | null; publicKey: KeyObject }>;
+  keys: JwksKeyEntry[];
   fetchedAt: number;
   lastForcedRefreshAt: number;
 }
@@ -118,14 +140,18 @@ export function extractSignatureHeaders(
   headers: HeaderLookup | null | undefined,
 ): SignatureHeaders | null {
   const signature = readHeader(headers, HEADER_SIGNATURE);
-  if (!signature) return null;
+  const pqSignature = readHeader(headers, HEADER_PQ_SIGNATURE);
+  if (!signature && !pqSignature) return null;
   return {
     keyId: readHeader(headers, HEADER_KEY_ID),
     algorithm: readHeader(headers, HEADER_SIGNATURE_ALGORITHM),
     timestamp: readHeader(headers, HEADER_SIGNATURE_TIMESTAMP),
     contentSha256: readHeader(headers, HEADER_CONTENT_SHA256),
-    signature,
+    signature: signature || pqSignature || "",
     verifyUrl: readHeader(headers, HEADER_VERIFY_URL),
+    pqKeyId: readHeader(headers, HEADER_PQ_KEY_ID),
+    pqAlgorithm: readHeader(headers, HEADER_PQ_ALGORITHM),
+    pqSignature,
   };
 }
 
@@ -150,6 +176,19 @@ export function decodeSignatureV1(signature: string): Buffer | null {
   // Ed25519 signatures are always 64 bytes.
   if (decoded.length !== 64) return null;
   return decoded;
+}
+
+export function decodeSignaturePq(signature: string): Buffer | null {
+  const match = signature.trim().match(PQ_SIGNATURE_REGEX);
+  if (!match) return null;
+  const decoded = Buffer.from(match[1], "base64url");
+  // NIST FIPS 204 ML-DSA-65 signatures are always 3,309 bytes.
+  if (decoded.length !== ML_DSA_65_SIGNATURE_BYTES) return null;
+  return decoded;
+}
+
+export function isPqSignatureString(signature: string): boolean {
+  return PQ_SIGNATURE_REGEX.test(signature.trim());
 }
 
 function isValidSha256Hex(value: string): boolean {
@@ -187,17 +226,37 @@ function resolveSafeVerifyUrl(
   return fallback;
 }
 
-function parseEd25519Keys(
-  doc: unknown,
-): Array<{ kid: string | null; publicKey: KeyObject }> {
+function parseEd25519Keys(doc: unknown): JwksKeyEntry[] {
   if (!doc || typeof doc !== "object") return [];
   const rawKeys = (doc as { keys?: unknown }).keys;
   if (!Array.isArray(rawKeys)) return [];
 
-  const parsed: Array<{ kid: string | null; publicKey: KeyObject }> = [];
+  const parsed: JwksKeyEntry[] = [];
   for (const item of rawKeys) {
     if (!item || typeof item !== "object") continue;
     const jwk = item as Record<string, unknown>;
+    const kid =
+      typeof jwk.kid === "string" && jwk.kid.trim() ? jwk.kid.trim() : null;
+    if (
+      jwk.kty === "AKP" &&
+      jwk.alg === PQ_ALGORITHM &&
+      typeof jwk.pub === "string" &&
+      jwk.pub.trim()
+    ) {
+      try {
+        const rawPub = Buffer.from(jwk.pub, "base64url");
+        if (rawPub.length === ML_DSA_65_PUBLIC_KEY_BYTES) {
+          const publicKey = createPublicKey({
+            key: { kty: "AKP", alg: PQ_ALGORITHM, pub: jwk.pub } as unknown as JsonWebKey,
+            format: "jwk",
+          });
+          parsed.push({ kid, alg: PQ_ALGORITHM, publicKey });
+        }
+      } catch {
+        // Runtime lacks native ML-DSA-65 (requires Node 24.7+) or JWK invalid.
+      }
+      continue;
+    }
     if (
       jwk.kty !== "OKP" ||
       jwk.crv !== "Ed25519" ||
@@ -215,10 +274,7 @@ function parseEd25519Keys(
         },
         format: "jwk",
       });
-      parsed.push({
-        kid: typeof jwk.kid === "string" && jwk.kid.trim() ? jwk.kid.trim() : null,
-        publicKey,
-      });
+      parsed.push({ kid, alg: EXPECTED_ALGORITHM, publicKey });
     } catch {
       // Ignore malformed JWK entries rather than failing the whole keyset.
     }
@@ -235,7 +291,7 @@ async function loadJwksKeys(
     forceRefresh?: boolean;
   },
 ): Promise<{
-  keys: Array<{ kid: string | null; publicKey: KeyObject }>;
+  keys: JwksKeyEntry[];
   refreshed: boolean;
 }> {
   const nowMs = options.now();
@@ -280,9 +336,11 @@ async function verifyOnline(
     verifyUrl: string;
     timestamp: string;
     signature: string;
+    pqSignature?: string;
     body?: string;
     contentSha256?: string;
     keyId?: string | null;
+    pqKeyId?: string | null;
   },
   fetchFn: typeof fetch,
   timeoutMs: number,
@@ -291,6 +349,9 @@ async function verifyOnline(
     timestamp: input.timestamp,
     signature: input.signature,
   };
+  if (input.pqSignature) {
+    payload.pq_signature = input.pqSignature;
+  }
   if (input.body !== undefined) {
     payload.body = input.body;
   }
@@ -353,7 +414,18 @@ export async function verifyPriceSignature(
   const now = options.now ?? Date.now;
   const mode = input.mode ?? "auto";
   const requestedKeyId = input.key_id?.trim() || null;
-  const algorithm = input.algorithm?.trim() || EXPECTED_ALGORITHM;
+  const requestedPqKeyId = input.pq_key_id?.trim() || null;
+  const rawSig = (input.signature || "").trim();
+  const explicitPqSig = (input.pq_signature || "").trim();
+  const primaryIsPq = !explicitPqSig && isPqSignatureString(rawSig);
+  const pqSignatureStr = explicitPqSig || (primaryIsPq ? rawSig : "");
+  const edSignatureStr = primaryIsPq ? "" : rawSig;
+  const algorithm =
+    edSignatureStr && pqSignatureStr
+      ? "Ed25519+ML-DSA-65"
+      : pqSignatureStr
+        ? PQ_ALGORITHM
+        : input.algorithm?.trim() || EXPECTED_ALGORITHM;
   const timestamp = input.timestamp?.trim() || "";
 
   const fail = (
@@ -364,6 +436,10 @@ export async function verifyPriceSignature(
     valid: false,
     signed: true,
     signature_verified: false,
+    pq_verified: pqSignatureStr ? false : undefined,
+    hybrid_verified: edSignatureStr && pqSignatureStr ? false : undefined,
+    pq_key_id: requestedPqKeyId ?? undefined,
+    pq_algorithm: pqSignatureStr ? PQ_ALGORITHM : undefined,
     verification_method: method,
     key_id: requestedKeyId,
     algorithm,
@@ -377,17 +453,31 @@ export async function verifyPriceSignature(
     return fail("Missing X-OilPriceAPI-Signature-Timestamp");
   }
 
-  if (algorithm.toLowerCase() !== EXPECTED_ALGORITHM.toLowerCase()) {
+  if (
+    !pqSignatureStr &&
+    algorithm.toLowerCase() !== EXPECTED_ALGORITHM.toLowerCase()
+  ) {
     return fail(
-      `Unsupported signature algorithm '${algorithm}'; expected ${EXPECTED_ALGORITHM}`,
+      `Unsupported signature algorithm '${algorithm}'; expected ${EXPECTED_ALGORITHM} or ${PQ_ALGORITHM}`,
     );
   }
 
-  const sigBytes = decodeSignatureV1(input.signature || "");
-  if (!sigBytes) {
+  const edSigBytes = edSignatureStr ? decodeSignatureV1(edSignatureStr) : null;
+  if (edSignatureStr && !edSigBytes) {
     return fail(
       "Malformed X-OilPriceAPI-Signature header; expected 'v1=<64-byte base64url>'",
     );
+  }
+
+  const pqSigBytes = pqSignatureStr ? decodeSignaturePq(pqSignatureStr) : null;
+  if (pqSignatureStr && !pqSigBytes) {
+    return fail(
+      "Malformed ML-DSA-65 signature; expected 'v2=<3309-byte base64url>'",
+    );
+  }
+
+  if (!edSigBytes && !pqSigBytes) {
+    return fail("No verifiable Ed25519 or ML-DSA-65 signature provided");
   }
 
   const hasBody = input.body !== undefined;
@@ -424,10 +514,12 @@ export async function verifyPriceSignature(
         {
           verifyUrl,
           timestamp,
-          signature: input.signature.trim(),
+          signature: edSignatureStr || pqSignatureStr,
+          pqSignature: explicitPqSig || undefined,
           body: bodyString,
           contentSha256,
           keyId: requestedKeyId,
+          pqKeyId: requestedPqKeyId,
         },
         fetchFn,
         timeoutMs,
@@ -455,91 +547,92 @@ export async function verifyPriceSignature(
       forceRefresh: false,
     });
 
-    if (requestedKeyId) {
-      let match = keys.find((entry) => entry.kid === requestedKeyId);
-      if (!match && !refreshed) {
-        ({ keys } = await loadJwksKeys(jwksUrl, {
-          fetchFn,
-          timeoutMs,
-          now,
-          forceRefresh: true,
-        }));
-        match = keys.find((entry) => entry.kid === requestedKeyId);
-      }
-      if (match) {
-        const verified = verify(null, canonicalMessage, match.publicKey, sigBytes);
+    const matchKey = (
+      alg: "Ed25519" | "ML-DSA-65",
+      sig: Buffer,
+      kid: string | null,
+    ): { found: boolean; verified: boolean; kid: string | null } => {
+      const pool = keys.filter((entry) => entry.alg === alg);
+      if (kid) {
+        const entry = pool.find((k) => k.kid === kid);
+        if (!entry) return { found: false, verified: false, kid };
         return {
-          valid: verified,
-          signed: true,
-          signature_verified: verified,
-          verification_method: "offline-jwks",
-          key_id: match.kid,
-          algorithm: EXPECTED_ALGORITHM,
-          timestamp,
-          content_sha256: contentSha256,
-          verify_url: verifyUrl,
-          verified_at: new Date(now()).toISOString(),
-          ...(verified
-            ? {}
-            : { reason: "Ed25519 signature did not verify against published JWKS key" }),
+          found: true,
+          verified: verify(null, canonicalMessage, entry.publicKey, sig),
+          kid: entry.kid,
         };
       }
-      offlineError = `Signing key '${requestedKeyId}' not found in JWKS`;
-    } else {
-      for (const entry of keys) {
-        if (verify(null, canonicalMessage, entry.publicKey, sigBytes)) {
-          return {
-            valid: true,
-            signed: true,
-            signature_verified: true,
-            verification_method: "offline-jwks",
-            key_id: entry.kid,
-            algorithm: EXPECTED_ALGORITHM,
-            timestamp,
-            content_sha256: contentSha256,
-            verify_url: verifyUrl,
-            verified_at: new Date(now()).toISOString(),
-          };
+      for (const entry of pool) {
+        if (verify(null, canonicalMessage, entry.publicKey, sig)) {
+          return { found: true, verified: true, kid: entry.kid };
         }
       }
-      if (!refreshed) {
-        ({ keys } = await loadJwksKeys(jwksUrl, {
-          fetchFn,
-          timeoutMs,
-          now,
-          forceRefresh: true,
-        }));
-        for (const entry of keys) {
-          if (verify(null, canonicalMessage, entry.publicKey, sigBytes)) {
-            return {
-              valid: true,
-              signed: true,
-              signature_verified: true,
-              verification_method: "offline-jwks",
-              key_id: entry.kid,
-              algorithm: EXPECTED_ALGORITHM,
-              timestamp,
-              content_sha256: contentSha256,
-              verify_url: verifyUrl,
-              verified_at: new Date(now()).toISOString(),
-            };
-          }
-        }
+      return { found: pool.length > 0, verified: false, kid: null };
+    };
+
+    const targetPqKid = requestedPqKeyId || (primaryIsPq ? requestedKeyId : null);
+    let edOutcome = edSigBytes
+      ? matchKey(EXPECTED_ALGORITHM, edSigBytes, requestedKeyId)
+      : null;
+    let pqOutcome = pqSigBytes
+      ? matchKey(PQ_ALGORITHM, pqSigBytes, targetPqKid)
+      : null;
+
+    if (
+      !refreshed &&
+      ((edOutcome && !edOutcome.found) || (pqOutcome && !pqOutcome.found))
+    ) {
+      ({ keys } = await loadJwksKeys(jwksUrl, {
+        fetchFn,
+        timeoutMs,
+        now,
+        forceRefresh: true,
+      }));
+      if (edSigBytes) {
+        edOutcome = matchKey(EXPECTED_ALGORITHM, edSigBytes, requestedKeyId);
       }
+      if (pqSigBytes) {
+        pqOutcome = matchKey(PQ_ALGORITHM, pqSigBytes, targetPqKid);
+      }
+    }
+
+    const canResolveOffline =
+      (!edOutcome || edOutcome.found) && (!pqOutcome || pqOutcome.found);
+
+    if (canResolveOffline) {
+      const edOk = !edOutcome || edOutcome.verified;
+      const pqOk = !pqOutcome || pqOutcome.verified;
+      const allOk = edOk && pqOk;
+      const reason = !edOk
+        ? "Ed25519 signature did not verify against published JWKS key"
+        : !pqOk
+          ? "ML-DSA-65 signature did not verify against published JWKS key"
+          : undefined;
       return {
-        valid: false,
+        valid: allOk,
         signed: true,
-        signature_verified: false,
+        signature_verified: allOk,
+        ...(pqOutcome ? { pq_verified: pqOutcome.verified, pq_key_id: pqOutcome.kid, pq_algorithm: PQ_ALGORITHM } : {}),
+        ...(edOutcome && pqOutcome ? { hybrid_verified: allOk } : {}),
         verification_method: "offline-jwks",
-        key_id: null,
-        algorithm: EXPECTED_ALGORITHM,
+        key_id: edOutcome?.kid ?? pqOutcome?.kid ?? null,
+        algorithm,
         timestamp,
         content_sha256: contentSha256,
         verify_url: verifyUrl,
         verified_at: new Date(now()).toISOString(),
-        reason: "Ed25519 signature did not verify against any published JWKS key",
+        ...(reason ? { reason } : {}),
       };
     }
+
+    const missingParts: string[] = [];
+    if (edOutcome && !edOutcome.found) {
+      missingParts.push(`Ed25519 key '${requestedKeyId ?? "any"}' not found in JWKS`);
+    }
+    if (pqOutcome && !pqOutcome.found) {
+      missingParts.push(`ML-DSA-65 key '${targetPqKid ?? "any"}' not found in JWKS`);
+    }
+    offlineError = missingParts.join("; ");
   } catch (error) {
     offlineError =
       error instanceof Error ? error.message : "Offline JWKS lookup failed";
@@ -559,10 +652,12 @@ export async function verifyPriceSignature(
       {
         verifyUrl,
         timestamp,
-        signature: input.signature.trim(),
+        signature: edSignatureStr || pqSignatureStr,
+        pqSignature: explicitPqSig || undefined,
         body: bodyString,
         contentSha256,
         keyId: requestedKeyId,
+        pqKeyId: requestedPqKeyId,
       },
       fetchFn,
       timeoutMs,
@@ -627,6 +722,8 @@ export async function verifyApiResponseSignature(
       content_sha256: sig.contentSha256 ?? undefined,
       key_id: sig.keyId ?? undefined,
       algorithm: sig.algorithm ?? undefined,
+      pq_signature: sig.pqSignature ?? undefined,
+      pq_key_id: sig.pqKeyId ?? undefined,
       verify_url: sig.verifyUrl ?? undefined,
       mode: "auto",
     },
@@ -639,7 +736,7 @@ export function formatSignatureProvenance(
   options: { auditReceipt?: boolean; label?: string } = {},
 ): string {
   const statusLabel = provenance.signature_verified
-    ? "verified (Ed25519)"
+    ? `verified (${provenance.algorithm})`
     : provenance.verification_method === "unverified"
       ? "unverified"
       : "verification failed";
