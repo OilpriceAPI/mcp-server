@@ -198,7 +198,11 @@ describe("plugin OAuth boundary", () => {
     "https://claude.ai.evil.example/api/mcp/auth_callback",
     "http://claude.ai/api/mcp/auth_callback",
     "https://evil.example/api/mcp/auth_callback",
-  ])("rejects look-alike Claude callback %s", async (redirect) => {
+    "https://everplugged.com/api/connect/callback/extra",
+    "https://everplugged.com/api/connect/callback?next=https://evil.example",
+    "https://everplugged.com.evil.example/api/connect/callback",
+    "http://everplugged.com/api/connect/callback",
+  ])("rejects look-alike platform callback %s", async (redirect) => {
     const { provider } = await setup();
     await expect(
       provider.clientsStore.registerClient({
@@ -206,6 +210,65 @@ describe("plugin OAuth boundary", () => {
         token_endpoint_auth_method: "none",
       }),
     ).rejects.toThrow("Use the OpenAI or Claude callback");
+  });
+  it("links an Everplugged public PKCE client with exact callback and CSP", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ status: "success", data: { usage: {} } }),
+        ),
+      );
+    const provider = new PluginOAuth(origin, fetchImpl);
+    try {
+      const client = await provider.clientsStore.registerClient({
+        redirect_uris: ["https://everplugged.com/api/connect/callback"],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+      });
+      expect(client.token_endpoint_auth_method).toBe("none");
+      expect(client.grant_types).toContain("refresh_token");
+      let html = "";
+      let flow = "";
+      const res = {
+        cookie: (_n: string, v: string) => {
+          flow = v;
+        },
+        setHeader: vi.fn(),
+        type: () => res,
+        send: (s: string) => {
+          html = s;
+        },
+      };
+      await provider.authorize(
+        client,
+        {
+          resource: new URL(origin + "/mcp"),
+          codeChallenge: challenge,
+          redirectUri: "https://everplugged.com/api/connect/callback",
+          scopes: ["energy:read"],
+          state: "everplugged-state",
+        },
+        res as any,
+      );
+      expect(html).toContain("Returning to <strong>everplugged.com</strong>");
+      expect(res.setHeader).toHaveBeenCalledWith(
+        "Content-Security-Policy",
+        expect.stringContaining("form-action 'self' https://everplugged.com;"),
+      );
+      const redirect = new URL(
+        await provider.completeLink(flow, flow, "caller-key-value-1234"),
+      );
+      expect(redirect.origin + redirect.pathname).toBe(
+        "https://everplugged.com/api/connect/callback",
+      );
+      expect(redirect.searchParams.get("state")).toBe("everplugged-state");
+      expect(fetchImpl.mock.calls[0][1].headers["X-Api-Client"]).toBe(
+        "oilpriceapi-everplugged-connector/0.2.0",
+      );
+    } finally {
+      provider.close();
+    }
   });
   it("links a Claude connection, names the return host and marks the platform", async () => {
     const fetchImpl = vi

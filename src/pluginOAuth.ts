@@ -221,8 +221,12 @@ function isAllowedPlatformRedirect(url: URL): boolean {
       url.hostname === "server.smithery.ai") &&
     url.pathname.length > 1 &&
     !url.search;
+  const everplugged =
+    url.hostname === "everplugged.com" &&
+    url.pathname === "/api/connect/callback" &&
+    !url.search;
 
-  return openai || claude || grok || perplexity || smithery;
+  return openai || claude || grok || perplexity || smithery || everplugged;
 }
 
 /**
@@ -1043,6 +1047,8 @@ export function linkClient(redirectUri: string) {
     return "oilpriceapi-perplexity-connector/0.2.0";
   if (host === "smithery.ai" || host === "server.smithery.ai")
     return "oilpriceapi-smithery-connector/0.2.0";
+  if (host === "everplugged.com")
+    return "oilpriceapi-everplugged-connector/0.2.0";
   if (isLoopbackRedirect(parsed) || isNativeIdeRedirect(parsed))
     return "oilpriceapi-ide-connector/0.2.0";
   return `oilpriceapi-mcp-connector/0.2.0`;
