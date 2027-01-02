@@ -1,7 +1,7 @@
 {
   "$comment": "API-to-MCP capability ledger (#77). One row per operation in the published OpenAPI contract. Checked by `npm run check:capability-ledger` against the live contract, build/capabilities.json and src/index.ts. Bump ledgerVersion and append to changes for every decision change, and link the change from the release notes.",
   "schemaVersion": "1.0.0",
-  "ledgerVersion": 19,
+  "ledgerVersion": 20,
   "source": {
     "openapi": {
       "url": "https://api.oilpriceapi.com/openapi.json",
@@ -655,6 +655,22 @@
       "disposition": "deferred",
       "owner": "mcp-server",
       "reason": "Next candidate after the three selections; would let an agent ask what this account can access for one code."
+    },
+    {
+      "operation": "GET /v1/compliance/benchmarks",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published compliance benchmarks endpoint; deferred pending measured MCP demand."
+    },
+    {
+      "operation": "GET /v1/compliance/cbam/calculate",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published EU CBAM compliance calculator endpoint; deferred pending measured MCP demand."
     },
     {
       "operation": "GET /v1/constraints/monitors",
@@ -1869,6 +1885,14 @@
       "reason": "Rotates a secret; never routed through an LLM tool call."
     },
     {
+      "operation": "POST /v1/compliance/cbam/calculate",
+      "family": "marine",
+      "status": "not_exposed",
+      "disposition": "deferred",
+      "owner": "mcp-server",
+      "reason": "Newly published POST variant of EU CBAM compliance calculator endpoint; deferred pending measured MCP demand."
+    },
+    {
       "operation": "POST /v1/maritime/compliance-cost",
       "family": "marine",
       "status": "not_exposed",
@@ -2039,6 +2063,11 @@
       "ledgerVersion": 19,
       "date": "2026-12-31",
       "summary": "Expose composite market tools opa_get_forward_strip (multi-instrument forward curves with Cal+1..Cal+5 calendar strips in markdown or CSV under futures-expanded) and opa_get_upstream_deck (underwriting price deck via /v1/bundles/upstream-strip under new bundles family with automatic 404 fallback to WTI/Henry Hub curves and spot differential/NGL benchmarks)."
+    },
+    {
+      "ledgerVersion": 20,
+      "date": "2027-01-02",
+      "summary": "Record newly published compliance operations (GET /v1/compliance/benchmarks, GET /v1/compliance/cbam/calculate, POST /v1/compliance/cbam/calculate) as deferred in marine. No tool exposure change."
     }
   ]
 }
