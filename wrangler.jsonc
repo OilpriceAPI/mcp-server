@@ -9,6 +9,7 @@
   // Route on the proxied hostname: no DNS change, and deleting the route
   // sends traffic back to the previous origin instantly.
   "routes": [{ "pattern": "mcp.oilpriceapi.com/*", "zone_name": "oilpriceapi.com" }],
+  "tail_consumers": [{ "service": "metiri-edge-radar-tail" }],
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": true },
