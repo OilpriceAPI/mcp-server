@@ -24,7 +24,7 @@ const sourceText = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
 const manifest = buildCapabilityManifest(createSandboxServer(), {
   name: "oilpriceapi-mcp",
   version: "0.0.0-test",
-  minimumNodeVersion: ">=18.0.0",
+  minimumNodeVersion: ">=20.19.0",
   repository: "https://github.com/OilpriceAPI/mcp-server",
   sourceCommit: "0123456789abcdef0123456789abcdef01234567",
   generatedAt: "2026-09-13T00:00:00.000Z",

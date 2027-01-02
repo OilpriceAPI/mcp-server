@@ -12201,7 +12201,7 @@ function loadCapabilityBuildMetadata(): CapabilityBuildMetadata {
   return {
     name: packageJson.name,
     version: packageJson.version,
-    minimumNodeVersion: packageJson.engines?.node || ">=18.0.0",
+    minimumNodeVersion: packageJson.engines?.node || ">=20.19.0",
     repository:
       packageJson.repository?.url ||
       "https://github.com/OilpriceAPI/mcp-server",
