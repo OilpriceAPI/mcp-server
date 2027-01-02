@@ -555,6 +555,15 @@ describe("402 credit_pack_checkout_url & proactive billing header notices", () =
   });
 });
 
+function supportsMlDsa65(): boolean {
+  try {
+    generateKeyPairSync("ml-dsa-65");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 describe("post-quantum ML-DSA-65 (FIPS 204) hybrid verification", () => {
   beforeEach(() => {
     clearJwksCache();
@@ -564,7 +573,50 @@ describe("post-quantum ML-DSA-65 (FIPS 204) hybrid verification", () => {
     clearJwksCache();
   });
 
-  it("verifies hybrid Ed25519 + ML-DSA-65 receipts offline via AKP+OKP JWKS", async () => {
+  it("falls back to online POST /v1/verify for v2= ML-DSA-65 signatures when offline AKP is unavailable", async () => {
+    const pqSig = `v2=${Buffer.alloc(3309, 7).toString("base64url")}`;
+    const body = JSON.stringify({ status: "success", data: { code: "WTI_USD", price: 75.1 } });
+    const timestamp = "2027-01-02T16:30:00Z";
+    const contentSha256 = computeContentSha256(body);
+    const fetchFn = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes("jwks.json")) {
+        return new Response(JSON.stringify({ keys: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          data: {
+            valid: true,
+            key_id: "opa-mldsa65-2027-v1",
+            algorithm: "ML-DSA-65",
+            content_sha256: contentSha256,
+            timestamp,
+          },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const result = await verifyPriceSignature(
+      {
+        body,
+        timestamp,
+        content_sha256: contentSha256,
+        signature: pqSig,
+        key_id: "opa-mldsa65-2027-v1",
+        mode: "auto",
+      },
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      signature_verified: true,
+      algorithm: "ML-DSA-65",
+      verification_method: "online-api",
+    });
+  });
+
+  it.skipIf(!supportsMlDsa65())("verifies hybrid Ed25519 + ML-DSA-65 receipts offline via AKP+OKP JWKS", async () => {
     const ed = generateKeyPairSync("ed25519");
     const pq = generateKeyPairSync("ml-dsa-65");
     const edJwk = {
